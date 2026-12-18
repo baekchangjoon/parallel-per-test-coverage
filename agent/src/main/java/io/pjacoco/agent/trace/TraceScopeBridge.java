@@ -82,7 +82,13 @@ public final class TraceScopeBridge implements TraceWeaveHandler {
     public TraceScope enter(String key) {
         TestStore prev = CoverageContext.get();
         try {
-            TestStore store = (key == null) ? null : registry.forCoverageKey(key);
+            // An explicit test key (testKeyHeader, issue #5) pinned this thread's context: it wins over
+            // the trace id, so a nested tracer scope must not switch the store. A pin with no store is a
+            // refused explicit key: the tracer must not open a trace store for that call either.
+            if (CoverageContext.isPinned()) {
+                return new TraceScope(prev, Thread.currentThread(), true);
+            }
+            TestStore store = (key == null) ? null : registry.forCoverageKey(key, "trace");
             if (store != null) {
                 CoverageContext.set(store);
             }
@@ -108,6 +114,7 @@ public final class TraceScopeBridge implements TraceWeaveHandler {
         try {
             // REQ-009: a scope closed on a foreign thread must NOT corrupt that thread's binding.
             if (scope.ownerThread != Thread.currentThread()) return;
+            if (scope.pinnedNoop) return;   // enter changed nothing; keep the pinned (or blocked) context
             if (scope.previous == null) {
                 CoverageContext.clear();
             } else {
