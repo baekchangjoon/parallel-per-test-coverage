@@ -26,6 +26,8 @@ public final class TestStoreRegistry {
     private volatile String commitSha;
     /** Set once the first test store of this JVM is created (start-up vs. between-tests drops, issue #2). */
     private volatile boolean everHadStore;
+    /** Merges scheduled-run coverage into a closing test (BSA-REQ-020); null when scheduleCapture is off. */
+    private volatile io.pjacoco.agent.schedule.ScheduleAttribution scheduleAttribution;
 
     private final ConcurrentHashMap<String, TestStore> stores = new ConcurrentHashMap<String, TestStore>();
     private final ConcurrentHashMap<String, Integer> retryCounts = new ConcurrentHashMap<String, Integer>();
@@ -199,6 +201,49 @@ public final class TestStoreRegistry {
         if (s != null) keyHistory.put(s.testId(), new KeyHistory(s));
     }
 
+    /** Wires the scheduled-run merge that runs when a test closes (null = off). */
+    public void setScheduleAttribution(io.pjacoco.agent.schedule.ScheduleAttribution attribution) {
+        this.scheduleAttribution = attribution;
+    }
+
+    /** Marks an active test as wanting the coverage of scheduled runs that overlap its window.
+     *  @return false if no such test is active */
+    public boolean claimScheduled(String testId) {
+        TestStore s = testId == null ? null : stores.get(testId);
+        if (s == null) return false;
+        s.claimScheduled();
+        return true;
+    }
+
+    /**
+     * Removes {@code store} from the registry if it is the registered store of its key and has
+     * recorded nothing. Used when a scheduled run takes over a tracer-created store at its entry, so an
+     * empty trace store does not linger for the idle + grace period (BSA-REQ-012).
+     * @return true if it was removed
+     */
+    public synchronized boolean discardIfEmpty(TestStore store) {
+        if (store == null) return false;
+        if (stores.get(store.testId()) != store) return false;
+        if (store.classCount() != 0 || store.writes() != 0L || store.droppedProbes() != 0L) return false;
+        stores.remove(store.testId());
+        return true;
+    }
+
+    /**
+     * A test store is leaving the registry to be written: take in coverage collected elsewhere on its
+     * behalf (a mixed batch still in progress, scheduled runs in its window) before it is judged empty.
+     * Never throws.
+     */
+    private void closing(TestStore store, boolean explicitStop) {
+        try {
+            store.absorbLiveSources();
+            io.pjacoco.agent.schedule.ScheduleAttribution attribution = scheduleAttribution;
+            if (attribution != null) attribution.onTestClosing(store, clock.getAsLong(), explicitStop);
+        } catch (Throwable t) {
+            metrics.swallowedExceptions.incrementAndGet();
+        }
+    }
+
     /** Remove a store WITHOUT flushing (empty-store guard: an activation that recorded nothing). */
     public synchronized void discard(String testId) {
         stores.remove(testId);
@@ -220,6 +265,7 @@ public final class TestStoreRegistry {
         if (store == null) {
             return null;
         }
+        closing(store, true);
         // Not remembered here: only a store whose exec reached disk (persistClosed) can be continued.
         // An earlier generation that is already on disk is still remembered, so a later recreate of the
         // key merges into that file instead of overwriting it.
@@ -282,6 +328,7 @@ public final class TestStoreRegistry {
             log.warn("stop-missing", "stopUnlessEmpty for unknown testId=" + testId);
             return;
         }
+        closing(s, true);
         if (s.classCount() == 0 && s.droppedProbes() == 0) {
             return;                                  // truly empty -> discard (no garbage file)
         }
@@ -295,6 +342,7 @@ public final class TestStoreRegistry {
         for (Iterator<Map.Entry<String, TestStore>> it = stores.entrySet().iterator(); it.hasNext(); ) {
             TestStore s = it.next().getValue();
             it.remove();
+            closing(s, false);
             flush(s, null, "partial");
             metrics.partialDumps.incrementAndGet();
         }

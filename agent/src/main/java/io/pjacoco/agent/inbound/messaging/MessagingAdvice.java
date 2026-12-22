@@ -82,6 +82,121 @@ public final class MessagingAdvice {
         } catch (Throwable ignored) { }
     }
 
+    // ---- batch listeners (BSA) -------------------------------------------------------------------
+
+    /** Set while this thread runs a listener call whose batch named two or more tests. */
+    private static final ThreadLocal<Boolean> SHARED_IN_PROGRESS = new ThreadLocal<Boolean>();
+
+    private static final int PREVIOUS_STORE = 0;
+    private static final int PREVIOUS_PINNED = 1;
+    private static final int SHARED_STORE = 2;
+    private static final int SHARED_TARGETS = 3;
+
+    /**
+     * Activates the context for a batch listener call ({@code List<ConsumerRecord>},
+     * {@code ConsumerRecords}, {@code List<Message>}), from the test key header of its elements:
+     * <ul>
+     *   <li>no element carries the header: nothing changes;</li>
+     *   <li>a key that is not a plain file name: the whole call is blocked;</li>
+     *   <li>one distinct key: that test's store is pinned (blocked if the registry refuses the key);</li>
+     *   <li>two or more distinct keys: the call records into a temporary store that is merged into
+     *       every registered test named in the batch when the call ends (shared attribution).</li>
+     * </ul>
+     * A batch listener nested inside a shared call (a filtering adapter delegating to the real one)
+     * changes nothing: the outer call decided.
+     *
+     * @return the state for {@link #deactivateBatch}, or {@code null} when nothing was changed
+     */
+    public static Object[] activateBatch(Object batch) {
+        try {
+            TestStoreRegistry reg = registry;
+            String name = testKeyHeader;
+            if (reg == null || name == null || !(batch instanceof Iterable)) return null;
+            if (SHARED_IN_PROGRESS.get() != null) return null;
+            java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<String>();
+            for (Object message : (Iterable<?>) batch) {
+                if (message == null) continue;
+                String value = readHeader(message, name);
+                if (value != null) keys.add(value);
+            }
+            if (keys.isEmpty()) return null;                // no header: keep the consumer thread's context
+
+            Object[] state = new Object[] {
+                    CoverageContext.get(), Boolean.valueOf(CoverageContext.isPinned()), null, null};
+            boolean unsafe = false;
+            for (String key : keys) {
+                if (!TestKeys.isSafeExternalKey(key)) {
+                    unsafe = true;
+                    Metrics m = metrics;
+                    if (m != null) m.unsafeTestKeys.incrementAndGet();
+                }
+            }
+            if (unsafe) {
+                // A key no test harness produces: none of this call may reach a registered test's exec.
+                CoverageContext.setBlocked();
+                return state;
+            }
+            java.util.ArrayList<TestStore> targets = new java.util.ArrayList<TestStore>(keys.size());
+            for (String key : keys) {
+                TestStore store = reg.active(key, "header");    // plain registry contract (REQ-MM-006)
+                if (store != null && !targets.contains(store)) targets.add(store);
+            }
+            if (targets.isEmpty()) {
+                CoverageContext.setBlocked();                   // every named test was refused
+                return state;
+            }
+            if (keys.size() == 1) {
+                CoverageContext.setPinned(targets.get(0));
+                return state;
+            }
+            TestStore shared = new TestStore("_batch", System.currentTimeMillis(), null);
+            for (TestStore target : targets) target.attachLiveSource(shared);
+            state[SHARED_STORE] = shared;
+            state[SHARED_TARGETS] = targets.toArray(new TestStore[0]);
+            Metrics m = metrics;
+            if (m != null) m.mixedBatches.incrementAndGet();
+            SHARED_IN_PROGRESS.set(Boolean.TRUE);
+            CoverageContext.setPinned(shared);
+            return state;
+        } catch (Throwable ignored) {
+            return null;   // never disturb the app
+        }
+    }
+
+    /** Ends a batch listener call: merges a shared store into its tests, then restores the context. */
+    public static void deactivateBatch(Object[] state) {
+        if (state == null) return;
+        try {
+            TestStore shared = (TestStore) state[SHARED_STORE];
+            if (shared != null) {
+                SHARED_IN_PROGRESS.remove();
+                Map<Long, io.pjacoco.agent.store.ClassProbes> snapshot = shared.snapshot();
+                for (TestStore target : (TestStore[]) state[SHARED_TARGETS]) {
+                    // false: the test closed during the call and already took what was recorded so far
+                    if (target.detachLiveSource(shared)) {
+                        target.mergeFrom(snapshot);
+                        target.recordSharedBatch();
+                    }
+                }
+            }
+        } catch (Throwable ignored) { }
+        try {
+            CoverageContext.restore((TestStore) state[PREVIOUS_STORE],
+                    ((Boolean) state[PREVIOUS_PINNED]).booleanValue());
+        } catch (Throwable ignored) { }
+    }
+
+    /** Advice for batch listener methods; the first argument is the batch. */
+    public static final class Batch {
+        private Batch() {}
+
+        @Advice.OnMethodEnter(suppress = Throwable.class)
+        static Object[] enter(@Advice.Argument(0) Object batch) { return activateBatch(batch); }
+
+        @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class)
+        static void exit(@Advice.Enter Object[] state) { deactivateBatch(state); }
+    }
+
     /** Reads {@code name} from any supported message type; null when absent or unsupported. */
     public static String readHeader(Object message, String name) {
         if (message == null || name == null) return null;
@@ -135,7 +250,7 @@ public final class MessagingAdvice {
      * Finds a public method declared by a public type in {@code type}'s hierarchy (class or interface),
      * so the call works even when the runtime class itself is not public.
      */
-    static Method find(Class<?> type, String name, Class<?>... params) {
+    public static Method find(Class<?> type, String name, Class<?>... params) {
         ConcurrentHashMap<String, Object> perClass = LOOKUPS.get(type);
         String key = signature(name, params);
         Object cached = perClass.get(key);

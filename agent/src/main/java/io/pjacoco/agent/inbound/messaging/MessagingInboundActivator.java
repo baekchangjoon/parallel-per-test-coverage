@@ -34,8 +34,9 @@ import net.bytebuddy.matcher.ElementMatcher;
  *   <li>{@code javax.jms.MessageListener} / {@code jakarta.jms.MessageListener} — {@code onMessage(Message)};</li>
  *   <li>Spring JMS {@code SessionAwareMessageListener} — {@code onMessage(Message, Session)};</li>
  *   <li>Spring Kafka {@code GenericMessageListener} family — {@code onMessage(ConsumerRecord, ..)}
- *       (record listeners; batch listeners are not woven);</li>
- *   <li>Spring AMQP {@code MessageListener} / {@code ChannelAwareMessageListener} — {@code onMessage(Message[, Channel])}.</li>
+ *       for record listeners, {@code onMessage(List | ConsumerRecords, ..)} for batch listeners;</li>
+ *   <li>Spring AMQP {@code MessageListener} / {@code ChannelAwareMessageListener} — {@code onMessage(Message[, Channel])},
+ *       and their batch variants — {@code onMessageBatch(List[, Channel])}.</li>
  * </ul>
  */
 public final class MessagingInboundActivator implements InboundActivator {
@@ -83,7 +84,7 @@ public final class MessagingInboundActivator implements InboundActivator {
                 .and(not(nameStartsWith("net.bytebuddy.")))
                 .and(not(nameStartsWith("org.jacoco.")))
                 .and(not(nameStartsWith("org.objectweb.asm.")))
-                .and(declaresMethod(named("onMessage")))
+                .and(declaresMethod(named("onMessage").or(named("onMessageBatch"))))
                 .and(failSafe(hasSuperType(superTypes)));
     }
 
@@ -97,6 +98,37 @@ public final class MessagingInboundActivator implements InboundActivator {
                 .and(takesArgument(0, messages));
     }
 
+    /** Spring Kafka listener root: batch listeners take a {@code List} (or {@code ConsumerRecords}). */
+    static final String KAFKA_LISTENER = "org.springframework.kafka.listener.GenericMessageListener";
+    /** Spring AMQP batch listeners: {@code onMessageBatch(List<Message>[, Channel])}. */
+    static final String[] AMQP_BATCH_LISTENERS = {
+            "org.springframework.amqp.core.BatchMessageListener",
+            "org.springframework.amqp.rabbit.listener.api.ChannelAwareBatchMessageListener",
+    };
+
+    /**
+     * Batch listener methods of {@code type} (BSA-REQ-001). Disjoint from {@link #onMessageMethods()} by
+     * the first argument type. A {@code List} first argument is taken as a batch only on a type that is
+     * a batch listener of that library, so an unrelated {@code onMessage(List)} is left alone.
+     */
+    static ElementMatcher.Junction<MethodDescription> batchMethods(TypeDescription type) {
+        boolean kafka = failSafe(hasSuperType(named(KAFKA_LISTENER))).matches(type);
+        boolean amqp = failSafe(hasSuperType(named(AMQP_BATCH_LISTENERS[0])
+                .or(named(AMQP_BATCH_LISTENERS[1])))).matches(type);
+        ElementMatcher.Junction<MethodDescription> methods = net.bytebuddy.matcher.ElementMatchers.none();
+        if (kafka) {
+            methods = methods.or(named("onMessage").and(takesArgument(0, named("java.util.List"))
+                    .or(takesArgument(0, named("org.apache.kafka.clients.consumer.ConsumerRecords")))));
+        }
+        if (amqp) {
+            methods = methods.or(named("onMessageBatch").and(takesArgument(0, named("java.util.List"))));
+        }
+        return methods
+                .and(not(isAbstract()))
+                .and(not(isBridge()))
+                .and(takesArguments(1).or(takesArguments(2)).or(takesArguments(3)));
+    }
+
     /** Never fails the agent start-up (REQ-003): messaging attribution is optional, the app is not. */
     @Override
     public void install(Instrumentation inst) {
@@ -105,8 +137,9 @@ public final class MessagingInboundActivator implements InboundActivator {
                     .disableClassFormatChanges()
                     .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
                     .type(listenerTypes())
-                    .transform((builder, type, classLoader, module, pd) -> builder.visit(
-                            Advice.to(MessagingAdvice.class).on(onMessageMethods())))
+                    .transform((builder, type, classLoader, module, pd) -> builder
+                            .visit(Advice.to(MessagingAdvice.class).on(onMessageMethods()))
+                            .visit(Advice.to(MessagingAdvice.Batch.class).on(batchMethods(type))))
                     .installOn(inst);
         } catch (Throwable t) {
             String msg = "messaging listener weave not installed; testKeyHeader works for HTTP only: " + t;

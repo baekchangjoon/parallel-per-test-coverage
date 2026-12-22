@@ -136,4 +136,104 @@ class MessagingWeaveIT {
         assertSame(previous, CoverageContext.get(), "consumer thread context restored");
         assertNull(registry.peek("NeverStartedIT#x"));
     }
+
+    // ---- batch listeners (BSA-REQ-001) ----------------------------------------------------------
+
+    private static ConsumerRecord<String, String> kafkaRecord(String testId) {
+        ConsumerRecord<String, String> rec = new ConsumerRecord<String, String>("orders", 0, 9L, "k", "v");
+        if (testId != null) rec.headers().add(HEADER, testId.getBytes(StandardCharsets.UTF_8));
+        return rec;
+    }
+
+    private static java.util.List<ConsumerRecord<String, String>> kafkaBatch(String... testIds) {
+        java.util.List<ConsumerRecord<String, String>> batch =
+                new java.util.ArrayList<ConsumerRecord<String, String>>();
+        for (String id : testIds) batch.add(kafkaRecord(id));
+        return batch;
+    }
+
+    private static java.util.List<org.springframework.amqp.core.Message> amqpBatch(String... testIds) {
+        java.util.List<org.springframework.amqp.core.Message> batch =
+                new java.util.ArrayList<org.springframework.amqp.core.Message>();
+        for (String id : testIds) {
+            org.springframework.amqp.core.MessageProperties props =
+                    new org.springframework.amqp.core.MessageProperties();
+            props.setHeader(HEADER, id);
+            batch.add(new org.springframework.amqp.core.Message(new byte[0], props));
+        }
+        return batch;
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("BSA-REQ-001: Kafka batch listener runs under the header test and restores")
+    void kafkaBatchListenerRunsUnderTheHeaderTestAndRestoresPrevious() {
+        registry.start("KafkaIT#batch", null, null);
+        TestStore previous = registry.forCoverageKey("batch-poller-trace");
+        CoverageContext.set(previous);
+        new MessagingListeners.KafkaBatchListener().onMessage(kafkaBatch("KafkaIT#batch", "KafkaIT#batch"));
+        assertEquals("KafkaIT#batch", seen.get());
+        assertSame(previous, CoverageContext.get());
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("BSA-REQ-001: 2- and 3-argument Kafka batch listeners are woven")
+    void kafkaBatchListenersWithAckAndConsumerAreWoven() {
+        registry.start("KafkaIT#batch-ack", null, null);
+        new MessagingListeners.KafkaBatchAckListener().onMessage(kafkaBatch("KafkaIT#batch-ack"),
+                (org.springframework.kafka.support.Acknowledgment) null);
+        assertEquals("KafkaIT#batch-ack", seen.get());
+        seen.set(null);
+        new MessagingListeners.KafkaBatchConsumerAwareListener()
+                .onMessage(kafkaBatch("KafkaIT#batch-ack"), (org.apache.kafka.clients.consumer.Consumer<?, ?>) null);
+        assertEquals("KafkaIT#batch-ack", seen.get());
+        seen.set(null);
+        new MessagingListeners.KafkaBatchAckConsumerAwareListener()
+                .onMessage(kafkaBatch("KafkaIT#batch-ack"), null, null);
+        assertEquals("KafkaIT#batch-ack", seen.get());
+        assertNull(CoverageContext.get());
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("BSA-REQ-001: a Kafka listener taking ConsumerRecords is woven")
+    void kafkaPollResultListenerIsWoven() {
+        registry.start("KafkaIT#poll", null, null);
+        java.util.Map<org.apache.kafka.common.TopicPartition, java.util.List<ConsumerRecord<String, String>>> byPartition =
+                new java.util.HashMap<org.apache.kafka.common.TopicPartition, java.util.List<ConsumerRecord<String, String>>>();
+        byPartition.put(new org.apache.kafka.common.TopicPartition("orders", 0), kafkaBatch("KafkaIT#poll"));
+        new MessagingListeners.KafkaPollResultListener().onMessage(
+                new org.apache.kafka.clients.consumer.ConsumerRecords<String, String>(byPartition), null, null);
+        assertEquals("KafkaIT#poll", seen.get());
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("BSA-REQ-003: a Kafka batch naming two tests runs in a shared store merged into both")
+    void kafkaMixedBatchIsSharedByBothTests() {
+        registry.start("KafkaIT#mixA", null, null);
+        registry.start("KafkaIT#mixB", null, null);
+        new MessagingListeners.KafkaBatchListener().onMessage(kafkaBatch("KafkaIT#mixA", "KafkaIT#mixB"));
+        assertEquals("_batch", seen.get(), "the call ran in the temporary shared store");
+        assertEquals(1, registry.peek("KafkaIT#mixA").sharedBatches());
+        assertEquals(1, registry.peek("KafkaIT#mixB").sharedBatches());
+        assertNull(CoverageContext.get());
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("BSA-REQ-001: Spring AMQP batch listeners are woven")
+    void amqpBatchListenersAreWoven() {
+        registry.start("AmqpIT#batch", null, null);
+        new MessagingListeners.AmqpBatchListener().onMessageBatch(amqpBatch("AmqpIT#batch", "AmqpIT#batch"));
+        assertEquals("AmqpIT#batch", seen.get());
+        seen.set(null);
+        new MessagingListeners.ChannelAwareAmqpBatchListener().onMessageBatch(amqpBatch("AmqpIT#batch"), null);
+        assertEquals("AmqpIT#batch", seen.get());
+        assertNull(CoverageContext.get());
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("BSA-REQ-001: a List argument on a non-batch listener type is not a batch")
+    void listArgumentOnANonBatchListenerIsNotWoven() {
+        registry.start("KafkaIT#notbatch", null, null);
+        new MessagingListeners.JmsListenerWithListOverload().onMessage(kafkaBatch("KafkaIT#notbatch"));
+        assertNull(seen.get(), "no context was set for it");
+    }
 }

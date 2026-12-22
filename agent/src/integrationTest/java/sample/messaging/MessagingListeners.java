@@ -47,4 +47,60 @@ public final class MessagingListeners {
                                         org.springframework.kafka.support.Acknowledgment ack,
                                         org.apache.kafka.clients.consumer.Consumer<?, ?> consumer) { capture(); }
     }
+
+    // --- batch listener shapes (BSA-REQ-001) ---
+
+    public static final class KafkaBatchListener
+            implements org.springframework.kafka.listener.BatchMessageListener<String, String> {
+        @Override public void onMessage(java.util.List<ConsumerRecord<String, String>> data) { capture(); }
+    }
+
+    public static final class KafkaBatchAckListener
+            implements org.springframework.kafka.listener.BatchAcknowledgingMessageListener<String, String> {
+        @Override public void onMessage(java.util.List<ConsumerRecord<String, String>> data,
+                                        org.springframework.kafka.support.Acknowledgment ack) { capture(); }
+    }
+
+    public static final class KafkaBatchConsumerAwareListener
+            implements org.springframework.kafka.listener.BatchConsumerAwareMessageListener<String, String> {
+        @Override public void onMessage(java.util.List<ConsumerRecord<String, String>> data,
+                                        org.apache.kafka.clients.consumer.Consumer<?, ?> consumer) { capture(); }
+    }
+
+    public static final class KafkaBatchAckConsumerAwareListener implements
+            org.springframework.kafka.listener.BatchAcknowledgingConsumerAwareMessageListener<String, String> {
+        @Override public void onMessage(java.util.List<ConsumerRecord<String, String>> data,
+                                        org.springframework.kafka.support.Acknowledgment ack,
+                                        org.apache.kafka.clients.consumer.Consumer<?, ?> consumer) { capture(); }
+    }
+
+    /** A batch listener that asks for the whole poll result ({@code wantsPollResult()}). */
+    public static final class KafkaPollResultListener
+            implements org.springframework.kafka.listener.BatchMessageListener<String, String> {
+        @Override public void onMessage(java.util.List<ConsumerRecord<String, String>> data) { }
+        @Override public boolean wantsPollResult() { return true; }
+        @Override public void onMessage(org.apache.kafka.clients.consumer.ConsumerRecords<String, String> records,
+                                        org.springframework.kafka.support.Acknowledgment ack,
+                                        org.apache.kafka.clients.consumer.Consumer<String, String> consumer) {
+            capture();
+        }
+    }
+
+    public static final class AmqpBatchListener implements org.springframework.amqp.core.BatchMessageListener {
+        @Override public void onMessageBatch(java.util.List<org.springframework.amqp.core.Message> messages) {
+            capture();
+        }
+    }
+
+    public static final class ChannelAwareAmqpBatchListener
+            implements org.springframework.amqp.rabbit.listener.api.ChannelAwareBatchMessageListener {
+        @Override public void onMessageBatch(java.util.List<org.springframework.amqp.core.Message> messages,
+                                             com.rabbitmq.client.Channel channel) { capture(); }
+    }
+
+    /** Not a batch listener of any library: its {@code List} argument must not be treated as a batch. */
+    public static final class JmsListenerWithListOverload implements javax.jms.MessageListener {
+        @Override public void onMessage(javax.jms.Message message) { }
+        public void onMessage(java.util.List<ConsumerRecord<String, String>> data) { capture(); }
+    }
 }
