@@ -14,4 +14,11 @@ class PjacocoInProcessExtensionTest {
     void runsCleanlyWithoutAnAgent() {
         assertDoesNotThrow(() -> { int x = 1 + 1; });
     }
+
+    /** BSA-REQ-042: marking a test must not break it when no agent (or an older one) is attached. */
+    @CoversScheduled
+    @Test
+    void aMarkedTestRunsCleanlyWithoutAnAgent() {
+        assertDoesNotThrow(() -> { int x = 1 + 1; });
+    }
 }

@@ -23,6 +23,11 @@ public final class PjacocoInProcessExtension implements BeforeEachCallback, Afte
     @Override
     public void beforeEach(ExtensionContext context) {
         InProcessBridge.activate(testId(context), null);
+        if (ScheduledSupport.coversScheduled(context)) {
+            // after activate: the claim is set on the test's active store. The agent merges at
+            // deactivate, so this path writes no window file.
+            InProcessBridge.claimScheduled(testId(context));
+        }
     }
 
     @Override

@@ -26,7 +26,7 @@ public final class PjacocoExtension implements BeforeEachCallback, AfterEachCall
     public void beforeEach(ExtensionContext context) {
         String testId = testId(context);
         Pjacoco.setCurrentTestId(testId);
-        Pjacoco.start(testId, null);
+        Pjacoco.start(testId, null, ScheduledSupport.coversScheduled(context));
     }
 
     @Override

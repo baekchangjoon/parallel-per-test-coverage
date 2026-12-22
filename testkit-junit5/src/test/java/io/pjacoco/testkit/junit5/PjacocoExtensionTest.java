@@ -84,4 +84,55 @@ class PjacocoExtensionTest {
         assertEquals("/__coverage__/test/stop?testId=io.pjacoco.testkit.junit5.PjacocoExtensionTest%23sampleMethod&result=failed",
                 queries.get(1));
     }
+
+    // ---- BSA-REQ-021: @CoversScheduled ----
+
+    @CoversScheduled
+    @SuppressWarnings("unused")
+    void scheduledMethod() { /* Method handle for the mocked context */ }
+
+    @CoversScheduled
+    static class ScheduledSuite {
+        @SuppressWarnings("unused")
+        void plainMethodOfAMarkedClass() { }
+
+        class Nested {
+            @SuppressWarnings("unused")
+            void methodOfANestedClass() { }
+        }
+    }
+
+    private static ExtensionContext contextFor(Class<?> testClass, String method) throws Exception {
+        ExtensionContext ctx = Mockito.mock(ExtensionContext.class);
+        Mockito.<Class<?>>when(ctx.getRequiredTestClass()).thenReturn(testClass);
+        when(ctx.getRequiredTestMethod()).thenReturn(testClass.getDeclaredMethod(method));
+        when(ctx.getExecutionException()).thenReturn(Optional.<Throwable>empty());
+        return ctx;
+    }
+
+    @Test
+    void aMethodMarkedCoversScheduledStartsWithTheScheduledFlag() throws Exception {
+        PjacocoExtension ext = new PjacocoExtension();
+        ExtensionContext ctx = contextFor(PjacocoExtensionTest.class, "scheduledMethod");
+        ext.beforeEach(ctx);
+        ext.afterEach(ctx);
+        assertEquals("/__coverage__/test/start?testId=io.pjacoco.testkit.junit5.PjacocoExtensionTest%23scheduledMethod"
+                + "&scheduled=true", queries.get(0));
+    }
+
+    @Test
+    void aMarkedClassCoversItsMethodsAndItsNestedClasses() throws Exception {
+        PjacocoExtension ext = new PjacocoExtension();
+        ext.beforeEach(contextFor(ScheduledSuite.class, "plainMethodOfAMarkedClass"));
+        ext.beforeEach(contextFor(ScheduledSuite.Nested.class, "methodOfANestedClass"));
+        org.junit.jupiter.api.Assertions.assertTrue(queries.get(0).endsWith("&scheduled=true"), queries.get(0));
+        org.junit.jupiter.api.Assertions.assertTrue(queries.get(1).endsWith("&scheduled=true"), queries.get(1));
+    }
+
+    @Test
+    void anUnmarkedTestStartsExactlyAsBefore() throws Exception {
+        PjacocoExtension ext = new PjacocoExtension();
+        ext.beforeEach(contextFor(PjacocoExtensionTest.class, "sampleMethod"));
+        org.junit.jupiter.api.Assertions.assertFalse(queries.get(0).contains("scheduled"), queries.get(0));
+    }
 }

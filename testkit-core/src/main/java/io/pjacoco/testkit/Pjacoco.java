@@ -32,6 +32,22 @@ public final class Pjacoco {
 
     private static final InheritableThreadLocal<String> CURRENT_TEST_ID = new InheritableThreadLocal<String>();
 
+    /**
+     * System property naming a directory for test windows. When set, each test started with
+     * {@code scheduled=true} appends one {@code startMillis<TAB>endMillis<TAB>testId} line to this
+     * JVM's own file there ({@code windows-<pid>-<nonce>.tsv}), for the report-time merge of scheduled
+     * runs ({@code TraceMergeMain --test-windows <dir>}). Independent of {@value #CONTROL_URL_PROPERTY}.
+     */
+    public static final String TEST_WINDOWS_PROPERTY = "pjacoco.test-windows";
+
+    /** Start time of every running test that covers scheduled work, by testId (unique per invocation). */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> SCHEDULED_STARTS =
+            new java.util.concurrent.ConcurrentHashMap<String, Long>();
+    private static final Object WINDOWS_LOCK = new Object();
+    /** One file per JVM, so forked test JVMs writing to the same directory never share a file. */
+    private static final String WINDOWS_FILE = "windows-" + pid() + "-"
+            + String.format("%08x", Integer.valueOf(new java.util.Random().nextInt())) + ".tsv";
+
     private static final int CONNECT_TIMEOUT_MS = 2000;
     private static final int READ_TIMEOUT_MS = 3000;
 
@@ -106,12 +122,31 @@ public final class Pjacoco {
      * @param shardId optional shard id, or null
      */
     public static void start(String testId, String shardId) {
+        start(testId, shardId, false);
+    }
+
+    /**
+     * As {@link #start(String, String)}; with {@code scheduled} the test also takes the coverage of
+     * scheduled executions (Spring {@code @Scheduled}, Quartz jobs) that run between this call and
+     * {@link #stop}: the request carries {@code scheduled=true} (the agent merges them at stop, needs
+     * {@code scheduleCapture=true}), and if {@value #TEST_WINDOWS_PROPERTY} is set the test's window is
+     * written for the report-time merge. The window is recorded even with no control endpoint.
+     *
+     * @param scheduled whether this test exercises scheduled work
+     */
+    public static void start(String testId, String shardId, boolean scheduled) {
         if (testId == null) {
             return;
+        }
+        if (scheduled) {
+            SCHEDULED_STARTS.put(testId, Long.valueOf(System.currentTimeMillis()));
         }
         String query = "testId=" + enc(testId);
         if (shardId != null) {
             query += "&shardId=" + enc(shardId);
+        }
+        if (scheduled) {
+            query += "&scheduled=true";
         }
         post("start", query);
     }
@@ -128,11 +163,48 @@ public final class Pjacoco {
         if (testId == null) {
             return;
         }
+        Long scheduledStart = SCHEDULED_STARTS.remove(testId);
+        long stoppedAt = System.currentTimeMillis();
         String query = "testId=" + enc(testId);
         if (result != null) {
             query += "&result=" + enc(result);
         }
         post("stop", query);
+        if (scheduledStart != null) {
+            recordWindow(testId, scheduledStart.longValue(), stoppedAt);
+        }
+    }
+
+    /** Appends one window line to this JVM's file; best-effort, never throws. */
+    private static void recordWindow(String testId, long startMillis, long endMillis) {
+        try {
+            String dir = System.getProperty(TEST_WINDOWS_PROPERTY);
+            if (dir == null || dir.trim().isEmpty()) {
+                return;
+            }
+            if (testId.indexOf('\t') >= 0 || testId.indexOf('\n') >= 0 || testId.indexOf('\r') >= 0) {
+                return;   // would break the line format
+            }
+            byte[] line = (startMillis + "\t" + endMillis + "\t" + testId + "\n").getBytes("UTF-8");
+            synchronized (WINDOWS_LOCK) {
+                java.nio.file.Path directory = java.nio.file.Paths.get(dir.trim());
+                java.nio.file.Files.createDirectories(directory);
+                java.nio.file.Files.write(directory.resolve(WINDOWS_FILE), line,
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            }
+        } catch (Throwable ignored) {
+            // best-effort: recording a window can never fail a test
+        }
+    }
+
+    private static String pid() {
+        try {
+            String name = java.lang.management.ManagementFactory.getRuntimeMXBean().getName();
+            int at = name.indexOf('@');
+            return at > 0 ? name.substring(0, at) : "0";
+        } catch (Throwable t) {
+            return "0";
+        }
     }
 
     private static String enc(String value) {
