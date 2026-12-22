@@ -114,4 +114,21 @@ class MetricsTest {
         assertTrue(s.contains("droppedNoContext=2"), s);
         assertTrue(s.contains("unattributedDrops=1"), s);
     }
+
+    // BSA-REQ-003/015/022: the new counters are appended; the existing keys keep their order.
+    @Test
+    void summaryAppendsBatchAndScheduleCounters() {
+        Metrics m = new Metrics();
+        m.mixedBatches.incrementAndGet();
+        m.scheduledRuns.addAndGet(5);
+        m.scheduledShapes.addAndGet(2);
+        m.scheduledShapeOverflow.incrementAndGet();
+        m.scheduledRunsMerged.addAndGet(3);
+
+        String s = m.summary();
+        assertTrue(s.endsWith(" unsafeTestKeys=0 mixedBatches=1 scheduledRuns=5 scheduledShapes=2"
+                + " scheduledShapeOverflow=1 scheduledRunsMerged=3"), s);
+        assertTrue(s.indexOf("completed=") < s.indexOf("ambiguousDrops="), s);
+        assertTrue(s.indexOf("ambiguousDrops=") < s.indexOf("unsafeTestKeys="), s);
+    }
 }

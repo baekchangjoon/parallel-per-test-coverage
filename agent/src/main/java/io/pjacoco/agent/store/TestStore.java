@@ -133,4 +133,106 @@ public final class TestStore {
 
     /** Count one exec flush; returns the new cumulative count. */
     public int markFlushed() { return flushCount.incrementAndGet(); }
+
+    // ---- merging coverage collected elsewhere (BSA: mixed batches, scheduled runs) ------------------
+    // None of this is on the probe hot path: record() above is unchanged.
+
+    /** Temporary stores whose coverage will be merged into this one when their work ends. */
+    private final java.util.ArrayList<TestStore> liveSources = new java.util.ArrayList<TestStore>(0);
+    /** Set by {@link #absorbLiveSources()}: the test is closing, later attach/detach calls are no-ops. */
+    private boolean liveSourcesClosed;
+    private final AtomicInteger sharedBatches = new AtomicInteger();
+    private volatile boolean claimsScheduled;
+    private volatile int scheduledRuns;
+    private volatile int scheduledShapes;
+    private volatile boolean scheduledRunsTruncated;
+
+    /**
+     * OR-merges {@code snapshot} into this store. A class this store has not seen is copied; a class
+     * with the same id but a different probe count (redefined class) is skipped.
+     */
+    public void mergeFrom(Map<Long, ClassProbes> snapshot) {
+        if (snapshot == null || snapshot.isEmpty()) return;
+        boolean merged = false;
+        for (Map.Entry<Long, ClassProbes> e : snapshot.entrySet()) {
+            boolean[] src = e.getValue().probes();
+            ClassProbes mine = byClass.get(e.getKey());
+            if (mine == null) {
+                ClassProbes created = new ClassProbes(e.getValue().className(), src.clone());
+                mine = byClass.putIfAbsent(e.getKey(), created);
+                if (mine == null) {
+                    merged = true;
+                    continue;
+                }
+            }
+            boolean[] dst = mine.probes();
+            if (dst.length != src.length) continue;
+            for (int i = 0; i < src.length; i++) {
+                if (src[i]) dst[i] = true;
+            }
+            merged = true;
+        }
+        if (merged) {
+            if (firstProbeAtMillis == 0L) firstProbeAtMillis = System.currentTimeMillis();
+            writes++;
+        }
+    }
+
+    /** Registers a temporary store that will be merged into this one (a mixed batch in progress). */
+    public void attachLiveSource(TestStore source) {
+        if (source == null) return;
+        synchronized (liveSources) {
+            if (!liveSourcesClosed) liveSources.add(source);
+        }
+    }
+
+    /** @return true if {@code source} was still attached, i.e. the caller must merge and count it. */
+    public boolean detachLiveSource(TestStore source) {
+        synchronized (liveSources) {
+            if (liveSourcesClosed) return false;
+            for (int i = 0; i < liveSources.size(); i++) {
+                if (liveSources.get(i) == source) {
+                    liveSources.remove(i);
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /**
+     * The test is closing: merge what every attached source has recorded so far, count each as a
+     * shared batch, and refuse later attach/detach calls so the same batch is not counted twice.
+     */
+    public void absorbLiveSources() {
+        java.util.List<TestStore> sources;
+        synchronized (liveSources) {
+            liveSourcesClosed = true;
+            if (liveSources.isEmpty()) return;
+            sources = new java.util.ArrayList<TestStore>(liveSources);
+            liveSources.clear();
+        }
+        for (TestStore source : sources) {
+            mergeFrom(source.snapshot());
+            sharedBatches.incrementAndGet();
+        }
+    }
+
+    public void recordSharedBatch() { sharedBatches.incrementAndGet(); }
+    /** Mixed batches (2+ test keys in one listener call) whose coverage was merged into this store. */
+    public int sharedBatches() { return sharedBatches.get(); }
+
+    /** The test asked for the coverage of scheduled runs that overlap its window. */
+    public boolean claimsScheduled() { return claimsScheduled; }
+    public void claimScheduled() { claimsScheduled = true; }
+
+    /** Result of the scheduled-run merge at test close (sidecar fields; zero/false = nothing merged). */
+    public void scheduledMerge(int runs, int shapes, boolean truncated) {
+        this.scheduledRuns = runs;
+        this.scheduledShapes = shapes;
+        this.scheduledRunsTruncated = truncated;
+    }
+    public int scheduledRuns() { return scheduledRuns; }
+    public int scheduledShapes() { return scheduledShapes; }
+    public boolean scheduledRunsTruncated() { return scheduledRunsTruncated; }
 }

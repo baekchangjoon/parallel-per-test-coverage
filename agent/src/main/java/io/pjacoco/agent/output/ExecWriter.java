@@ -82,6 +82,35 @@ public final class ExecWriter {
         }
     }
 
+    /**
+     * Writes {@code snap} as {@code dir/<stem>.exec} (temp file, then atomic move) with one session
+     * named {@code stem}. For coverage that is not a registry store: the shapes of scheduled runs.
+     *
+     * @throws IOException if {@code stem} is not a plain file name inside {@code dir}
+     */
+    public void writeSnapshot(Path dir, String stem, Map<Long, ClassProbes> snap,
+                              long startedAtMillis, long stoppedAtMillis) throws Exception {
+        Files.createDirectories(dir);
+        Path exec = target(dir, stem, ".exec");
+        Path tmp = newTempFile(exec.getParent(), stem, ".exec.tmp");
+        try {
+            OutputStream os = new BufferedOutputStream(Files.newOutputStream(tmp));
+            try {
+                ExecutionDataWriter w = new ExecutionDataWriter(os);
+                w.visitSessionInfo(new SessionInfo(stem, startedAtMillis, stoppedAtMillis));
+                for (Map.Entry<Long, ClassProbes> e : snap.entrySet()) {
+                    w.visitClassExecution(
+                            new ExecutionData(e.getKey(), e.getValue().className(), e.getValue().probes()));
+                }
+            } finally {
+                os.close();
+            }
+            moveIntoPlace(tmp, exec);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
     /** Reads an existing exec; null (and a warning) if it is unreadable, so the caller replaces it. */
     private static ExecFileLoader loadOrNull(Path exec) {
         ExecFileLoader loader = new ExecFileLoader();
@@ -268,6 +297,11 @@ public final class ExecWriter {
                 .put("keySource", store.keySource());
         if (store.firstProbeAtMillis() > 0L) j.put("firstProbeAtMillis", store.firstProbeAtMillis());
         if (store.lastProbeAtMillis() > 0L) j.put("lastProbeAtMillis", store.lastProbeAtMillis());
+        // BSA: coverage merged in from elsewhere (mixed batches, scheduled runs). Emitted only when set.
+        if (store.sharedBatches() > 0) j.put("sharedBatches", store.sharedBatches());
+        if (store.scheduledRuns() > 0) j.put("scheduledRuns", store.scheduledRuns());
+        if (store.scheduledShapes() > 0) j.put("scheduledShapes", store.scheduledShapes());
+        if (store.scheduledRunsTruncated()) j.put("scheduledRunsTruncated", true);
         long dropped = store.droppedProbes();
         if (dropped > 0) {
             long denom = dropped + recordedProbes;

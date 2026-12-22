@@ -45,6 +45,16 @@ public final class Metrics {
     /** Externally supplied test keys (testKeyHeader / baggage) refused because they are not a plain
      *  file name (path separator, {@code ..}, control character). */
     public final AtomicLong unsafeTestKeys = new AtomicLong();
+    /** Listener calls whose batch named two or more tests (coverage merged into each registered one). */
+    public final AtomicLong mixedBatches = new AtomicLong();
+    /** Scheduled executions captured with coverage ({@code scheduleCapture}). */
+    public final AtomicLong scheduledRuns = new AtomicLong();
+    /** Distinct coverage shapes of scheduled executions written under {@code _scheduled/}. */
+    public final AtomicLong scheduledShapes = new AtomicLong();
+    /** Scheduled executions folded into the per-JVM overflow shape because the shape cap was reached. */
+    public final AtomicLong scheduledShapeOverflow = new AtomicLong();
+    /** Scheduled-run intervals merged into a test's store at test close. */
+    public final AtomicLong scheduledRunsMerged = new AtomicLong();
 
     public String summary() {
         // No "[pjacoco]" here — AgentLog.info prepends it (embedding it too printed the doubled
@@ -66,6 +76,11 @@ public final class Metrics {
                 + " droppedNoContext=" + droppedNoContext.get()
                 + " unattributedDrops=" + unattributedDrops.get()
                 + " ambiguousDrops=" + ambiguousDrops.get()
-                + " unsafeTestKeys=" + unsafeTestKeys.get();
+                + " unsafeTestKeys=" + unsafeTestKeys.get()
+                + " mixedBatches=" + mixedBatches.get()
+                + " scheduledRuns=" + scheduledRuns.get()
+                + " scheduledShapes=" + scheduledShapes.get()
+                + " scheduledShapeOverflow=" + scheduledShapeOverflow.get()
+                + " scheduledRunsMerged=" + scheduledRunsMerged.get();
     }
 }
