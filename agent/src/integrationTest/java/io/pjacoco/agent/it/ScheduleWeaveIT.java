@@ -231,4 +231,41 @@ class ScheduleWeaveIT {
         assertNull(ScheduleFixtures.SEEN.get());
         assertFalse(Files.exists(dir.resolve(ScheduledRunRecorder.DIR)));
     }
+
+    /**
+     * Found by running against a real service with the OpenTelemetry javaagent attached: that agent
+     * adds an interface it generates at run time ({@code VirtualFieldAccessor$...}) to every
+     * {@code Runnable}, {@code ScheduledMethodRunnable} included. Such an interface has no class file,
+     * so a weave that resolves the instrumented type's hierarchy from class files fails on it, and
+     * the failure used to be silent: no scheduled run was captured at all.
+     */
+    @Test
+    @DisplayName("BSA-REQ-010: a job whose class has an interface without a class file is still woven")
+    void jobWithAnInterfaceThatHasNoClassFileIsWoven() throws Exception {
+        // WRAPPER loads into a class loader that does not serve the bytes as a resource
+        Class<?> ghost = new net.bytebuddy.ByteBuddy().makeInterface()
+                .name("sample.schedule.generated.GhostAccessor")
+                .make()
+                .load(ScheduleFixtures.class.getClassLoader(),
+                        net.bytebuddy.dynamic.loading.ClassLoadingStrategy.Default.WRAPPER)
+                .getLoaded();
+        assertNull(ghost.getClassLoader().getResource("sample/schedule/generated/GhostAccessor.class"),
+                "precondition: the interface cannot be found as a class file");
+        Class<?> jobClass = new net.bytebuddy.ByteBuddy().subclass(Object.class)
+                .name("sample.schedule.generated.GhostJob")
+                .implement(ghost, org.quartz.Job.class)          // the unresolvable interface comes first
+                .defineMethod("execute", void.class, net.bytebuddy.description.modifier.Visibility.PUBLIC)
+                .withParameters(JobExecutionContext.class)
+                .intercept(net.bytebuddy.implementation.MethodCall.invoke(
+                        ScheduleFixtures.class.getMethod("generatedJobWork")))
+                .make()
+                .load(ghost.getClassLoader(), net.bytebuddy.dynamic.loading.ClassLoadingStrategy.Default.WRAPPER)
+                .getLoaded();
+
+        ((org.quartz.Job) jobClass.getConstructor().newInstance())
+                .execute(quartzContext(ScheduleFixtures.DirectJob.class, "ghost"));
+
+        assertEquals(ScheduleNames.stem("quartz-reports.ghost"), ScheduleFixtures.SEEN.get());
+        assertEquals(1L, metrics.scheduledRuns.get());
+    }
 }

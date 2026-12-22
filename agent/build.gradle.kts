@@ -244,6 +244,10 @@ dependencies {
     // OTel API: only in otelE2e (SUT + test harness). NOT in main or integrationTest classpath.
     "otelE2eImplementation"("io.opentelemetry:opentelemetry-api:1.45.0")
     "otelE2eImplementation"("io.opentelemetry:opentelemetry-context:1.45.0")
+    // BSA: a real Spring scheduler for the scheduled-run scenario. With the OTel javaagent attached
+    // its ScheduledMethodRunnable gets the agent's run-time generated interface, which is what the
+    // schedule weave has to cope with (see ScheduledRunOtelE2E).
+    "otelE2eImplementation"("org.springframework:spring-context:5.3.39")
 }
 // SUT classes at Java 8 bytecode so jacoco uses the field probe-array strategy.
 tasks.named<JavaCompile>("compileOtelE2eJava") {

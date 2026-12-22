@@ -31,6 +31,9 @@ public final class ScheduleFixtures {
         if (store != null) store.record(CLASS_ID, CLASS_NAME, probe, 8);
     }
 
+    /** The body of a job class generated at run time (see the weave IT). */
+    public static void generatedJobWork() { work(4); }
+
     /** A bean with a {@code @Scheduled}-style method; run through Spring's ScheduledMethodRunnable. */
     public static final class Bean {
         public void tick() { work(1); }

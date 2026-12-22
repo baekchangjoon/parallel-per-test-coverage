@@ -402,7 +402,9 @@ coverage/_scheduled/
 - 스케줄 실행이 다시 executor·메시지·HTTP로 넘긴 작업은 따라가지 않습니다.
 - 대상은 Spring `ScheduledMethodRunnable`(`@Scheduled`)과 Quartz `Job.execute`입니다.
   `TaskScheduler.schedule(Runnable)` 직접 호출, `ScheduledExecutorService`, 리액티브·코루틴 `@Scheduled`는
-  대상이 아닙니다. 실행 확인은 Spring 5.3·Quartz 2.3으로 했습니다.
+  대상이 아닙니다. `@Scheduled`는 실제 앱에서 Spring Framework 6.1(Boot 3.3)과 7.0(Boot 4.0)으로, 추적기
+  없이 / OpenTelemetry javaagent(2.11, 2.34) / Micrometer + Brave와 함께 확인했습니다. Quartz는 2.3의
+  `Job.execute`를 직접 호출하는 테스트까지만 확인했습니다.
 - 메모리 색인은 최근 65,536구간, 디스크 색인은 JVM당 최근 1,000,000줄을 유지합니다. 그보다 오래된 범위에
   걸친 테스트는 사이드카의 `scheduledRunsTruncated`나 병합 CLI의 경고로 드러납니다.
 

@@ -413,10 +413,12 @@ close():                                                      // 종료 훅
   범위에 걸친 테스트는 `scheduledRunsTruncated`(에이전트 안) 또는 병합기 경고(리포트 시점)로 드러난다.
 - **기존 경로의 미검증 testId:** `TraceCoverageMerger`는 trace-map의 testId를 검사 없이 파일 이름으로
   쓴다(이 사이클 이전부터). 이번에는 새 병합기만 검사한다.
-- **검증 범위:** 위빙 대상은 통합 테스트의 라이브러리 버전(Spring 5.3, Spring Kafka 2.9, Spring AMQP 2.4,
-  Quartz 2.3)으로만 확인한다. Spring 6.1+의 내부 observation, OTel javaagent의 스케줄링 계측과의
-  상호작용은 규칙(고정, 넘겨받기)으로 설계했고, 통합 테스트에서 `TraceScopeBridge`의 scope 진입·종료를
-  직접 불러(위빙된 트레이서 advice가 하는 일) 흉내 낸 것까지만 확인한다.
+- **검증 범위:** 10장에 실제 앱으로 확인한 조합이 있다. 확인하지 않은 것: 실제 Quartz 스케줄러와
+  OTel javaagent의 조합(Quartz 위빙은 `Job.execute`를 직접 호출하는 통합 테스트까지), Spring Framework
+  6.2, 실제 브로커를 거친 배치 리스너.
+- **다른 위빙의 같은 위험:** 10장의 결함(다른 에이전트가 런타임 생성 인터페이스를 덧붙인 클래스의 변환
+  실패)은 이번에 스케줄 위빙에서만 고쳤다. 메시징·서블릿 등 기존 위빙은 Byte Buddy 기본 설정 그대로다.
+  리스너 클래스가 `Runnable`·`Callable`이기도 하면 OTel과 함께 쓸 때 같은 실패가 날 수 있다.
 
 ## 8. 테스트 전략
 
@@ -456,3 +458,42 @@ approved_with_conditions 1건이었다.
 | C3 Gradle·Maven 플러그인에 옵션 추가 | **기각** | 두 플러그인은 지금도 고급 옵션(`testKeyHeader` 등)을 다루지 않는다. 이번 옵션만 넣으면 일관되지 않는다(4.5) |
 | C4 색인 줄 상한 도달 뒤 조용한 누락 | 반영 | 4.3.1 세그먼트, BSA-REQ-017, 4.4.2 경고 |
 | testseam/pjacoco main으로 rebase | **이번에 하지 않음** | 사용자가 이 저장소에서 작업하라고 지시했다. 옮길 때 전제를 다시 확인한다(문서 머리말) |
+
+## 10. 실제 앱 검증 (2026-12-22)
+
+리뷰와 단위·통합 테스트로는 "Spring 6.1+ · OTel javaagent와의 실제 상호작용"을 확인하지 못했다. 그래서
+실제 Spring Boot 앱에 시계로 도는 잡을 로컬에서만 추가해(원본 저장소는 건드리지 않음) 에이전트를 붙여
+돌렸다. 두 테스트를 동시에 시작해 하나만 `scheduled=true`로 표시하고, 잡이 일하게 한 뒤 stop했다.
+
+| 앱 (저장소) | Spring Framework | 추적기 | 캡처 끔 | 캡처 켬 |
+|---|---|---|---|---|
+| tainted-spring-notification (Boot 3.3.5) | 6.1.14 | 없음 | 잡 코드가 `_ambiguous`로 감 | 표시한 테스트 exec에 들어감 |
+| 같음 | 6.1.14 | OTel javaagent 2.11.0 (`run()` 밖에서 scope) | 잡 코드가 traceId exec 15개로 감 | 표시한 테스트 exec에 들어감, 남는 traceId exec 0개 |
+| 같음 + `micrometer-tracing-bridge-brave` | 6.1.14 | Micrometer + Brave (`run()` 안에서 scope) | 잡 코드가 traceId exec 15개로 감 | 표시한 테스트 exec에 들어감, 남는 traceId exec 0개 |
+| backend-samples/spring-petclinic (Boot 4.0.0) | 7.0.1 | 없음 | 잡 코드가 `_ambiguous`로 감 | 표시한 테스트 exec에 들어감 |
+| 같음 | 7.0.1 | OTel javaagent 2.34.0 | 잡 코드가 traceId exec로 감 | 표시한 테스트 exec에 들어감 (traceId exec에 남은 잡 클래스 1건은 기동 중 생성자) |
+
+모든 조합에서 표시하지 않은 테스트에는 잡 코드가 들어가지 않았다. 조합마다 1회 실행했다.
+
+**이 검증에서 찾은 결함.** OTel javaagent를 붙이면 Spring `@Scheduled` 캡처가 전혀 동작하지 않았다
+(`scheduledRuns=0`, 경고도 없음).
+
+- 원인: OTel javaagent는 모든 `Runnable` 구현체에 런타임에 만든 인터페이스
+  (`VirtualFieldAccessor$…`)를 덧붙인다. 이 인터페이스는 클래스 파일이 없다. Byte Buddy 기본 설정은
+  변환 대상의 메서드 그래프 전체를 만들면서 상위 타입을 클래스 파일에서 찾으므로
+  `ScheduledMethodRunnable` 변환이 `NoSuchTypeException`으로 실패했고, 기본 리스너가 없어 조용히 넘어갔다.
+- 수정 (`ScheduleInboundActivator`):
+  - `MethodGraph.Compiler.ForDeclaredMethods`로 선언된 메서드만 본다(advice를 붙이는 데 충분하다).
+  - Quartz 타입 매처를 `failSafe(hasSuperType(..))`에서 `HasSuperTypeNamed`로 바꿨다. 이름을 먼저 보고,
+    해석할 수 없는 상위 타입은 건너뛴다(그런 인터페이스가 `Job`보다 앞에 있으면 전체가 불일치로 끝났다).
+  - 변환 실패를 클래스당 한 번 경고한다(최대 20개).
+- 회귀 테스트:
+  - `ScheduleWeaveIT#jobWithAnInterfaceThatHasNoClassFileIsWoven` — 클래스 파일이 없는 인터페이스를 가진
+    잡을 런타임에 만들어 재현한다. 항상 돈다.
+  - `ScheduledRunOtelE2E` — 실제 OTel javaagent와 실제 Spring 스케줄러를 붙인 포크 E2E.
+    `otelWeaveE2e` 태스크에 속하므로 OTel jar(`build/otel-agent/opentelemetry-javaagent.jar`)가 있을
+    때만 돈다. 수정을 되돌리면 두 테스트 모두 실패하는 것을 확인했다.
+
+**저장소 조사 결과.** `tainted-spring-*`와 `backend-samples`의 본 코드에는 `@Scheduled`, Quartz, Kafka 배치
+리스너가 없다(`order-service`의 `BatchEventConsumer`는 목록 페이로드를 받는 레코드 리스너다). 그래서
+잡을 로컬에서 추가했다. Postgres·Kafka가 필요한 서비스는 Docker가 없는 환경이라 띄우지 못했다.

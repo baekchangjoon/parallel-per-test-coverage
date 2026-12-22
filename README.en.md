@@ -339,7 +339,9 @@ coverage/_scheduled/
 - Work a scheduled execution hands on to an executor, a message or an HTTP call is not followed.
 - Covered: Spring `ScheduledMethodRunnable` (`@Scheduled`) and Quartz `Job.execute`. Not covered:
   `TaskScheduler.schedule(Runnable)` called directly, `ScheduledExecutorService`, reactive/coroutine
-  `@Scheduled`. Verified by running with Spring 5.3 and Quartz 2.3.
+  `@Scheduled`. `@Scheduled` was verified on real applications with Spring Framework 6.1 (Boot 3.3) and
+  7.0 (Boot 4.0): with no tracer, with the OpenTelemetry javaagent (2.11, 2.34) and with Micrometer + Brave.
+  Quartz was verified only by tests that call `Job.execute` of Quartz 2.3 directly.
 - The in-memory index keeps the latest 65,536 intervals, the on-disk index the latest 1,000,000 lines per
   JVM. A test reaching further back is flagged by `scheduledRunsTruncated` in its sidecar or by a warning of
   the merge CLI.
