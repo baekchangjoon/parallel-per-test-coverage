@@ -4,7 +4,9 @@
 - 기준 커밋: `5e1c381` (PR #6 머지, v2.1.0 + PoC 귀속 수정)
 - 구현 계획: [`../plans/2026-12-22-batch-and-scheduled-attribution.md`](../plans/2026-12-22-batch-and-scheduled-attribution.md)
 - REQ 네임스페이스: `BSA-REQ-0XX`
-- 상태: **리뷰 전 초안**
+- 상태: **개정 2** — 외부 리뷰(Gemini Neon, GPT Terra) 반영. 항목별 처리는 9장
+- 작업 저장소: `baekchangjoon/parallel-per-test-coverage` (사용자 지시). `testseam/pjacoco` v3.0.0으로 옮기는 일은
+  이 사이클 밖이며, 옮길 때 옵션 개수·좌표 전제를 다시 확인해야 한다
 
 ## 1. 배경: 실측으로 확인한 빈틈
 
@@ -59,38 +61,50 @@ README의 "배경 스레드 커버리지가 테스트에 귀속돼야 한다면 
 | ID | 요구사항 | 검증 |
 |---|---|---|
 | BSA-REQ-001 | `testKeyHeader`가 켜져 있으면 Spring Kafka 배치 리스너(`BatchMessageListener` 계열 4종, `List`/`ConsumerRecords` 인자)와 Spring AMQP 배치 리스너(`onMessageBatch(List<Message>[, Channel])`)를 위빙한다 | `MessagingWeaveIT` |
-| BSA-REQ-002 | 배치의 헤더 보유 레코드가 모두 같은 키를 가리키면, 리스너 호출 동안 그 테스트 store를 고정(pinned)한다. 호출 뒤 이전 컨텍스트로 되돌린다 | `MessagingAdviceTest`, 포크 E2E |
-| BSA-REQ-003 | 배치에 서로 다른 키가 2개 이상이면, 호출 동안 임시 store에 기록하고 호출이 끝날 때 등록된 각 테스트 store에 OR 병합한다(공유 귀속). 해당 테스트 사이드카에 `sharedBatches`를 기록하고 `mixedBatches` 메트릭을 올린다 | `MessagingAdviceTest`, 포크 E2E |
-| BSA-REQ-004 | 헤더가 하나도 없는 배치는 지금처럼 소비 스레드의 컨텍스트를 그대로 둔다. 헤더는 있으나 등록된 키가 하나도 없으면 차단(blocked)한다. 안전하지 않은 키는 `unsafeTestKeys`로 집계한다 | `MessagingAdviceTest` |
-| BSA-REQ-010 | `scheduleCapture=true`일 때 Spring `ScheduledMethodRunnable.run()`과 Quartz `Job.execute(JobExecutionContext)`를 위빙한다. 기본값 false에서는 아무것도 위빙하지 않는다 | `ScheduleWeaveIT` |
-| BSA-REQ-011 | 스케줄 실행에 진입할 때 스레드에 컨텍스트가 없거나, 있더라도 트레이서 scope가 방금 만든 store(`keySource`가 정확히 `trace`)이면 실행 전용 store를 만들어 고정하고, 끝나면 이전 상태로 되돌린다. 고정·차단 상태이거나 그 밖의 컨텍스트(제어 평면·헤더·baggage·요청 진입)가 있으면 아무것도 하지 않는다(테스트 스레드에서 잡을 직접 부른 경우 그 테스트 귀속 유지) | `ScheduledRunRecorderTest`, `ScheduleWeaveIT` |
-| BSA-REQ-012 | 실행 전용 store는 레지스트리 밖에 둔다. `DropAttributor`의 활성 테스트 수, `maxStores`, reaper에 영향을 주지 않는다 | `ScheduledRunRecorderTest` |
-| BSA-REQ-013 | 실행이 끝나면 커버리지 모양(클래스별 probe 비트의 해시)을 계산한다. 처음 보는 모양이면 `_scheduled/<job>-<shape>.exec`를 쓴다(임시 파일 → 원자적 이동). 이미 있는 모양이면 파일을 쓰지 않는다 | `ScheduledRunRecorderTest` |
-| BSA-REQ-014 | 실행 구간을 색인에 남긴다. 같은 잡·같은 모양이고 앞 실행과의 간격이 `scheduleCoalesceGapMillis` 이하면 한 구간으로 잇는다. 색인은 메모리(최근 65,536구간)와 `_scheduled/runs-<pid>-<nonce>.tsv`에 둔다. 파일은 1초 주기·제어 평면 stop·종료 훅에서 덧붙인다 | `ScheduledRunRecorderTest` |
-| BSA-REQ-015 | 모양 수가 JVM당 상한(1,024)을 넘으면 그 잡의 새 모양은 잡별 overflow 모양 하나에 합친다(과귀속 방향). `scheduledShapeOverflow` 메트릭을 올린다 | `ScheduledRunRecorderTest` |
-| BSA-REQ-020 | 제어 평면 stop과 `CoverageControl.deactivate`에서, 스케줄 귀속 대상 테스트는 `[store 시작, 지금]`과 겹치는 스케줄 구간의 모양을 store에 OR 병합한 뒤 flush한다. 실행 중인 스케줄 실행은 현재 스냅샷을 병합한다 | `ScheduledAttributionTest`, 포크 E2E |
-| BSA-REQ-021 | 귀속 대상: 기본(`scheduleAttribution=optin`)은 스스로 표시한 테스트만이다. 표시 방법은 `start?scheduled=true`, `CoverageControl.claimScheduled(testId)`, 테스트킷 `@CoversScheduled`다. `scheduleAttribution=all`이면 stop되는 모든 테스트가 대상이다 | `ScheduledAttributionTest`, `ControlEndpointTest` |
-| BSA-REQ-022 | 스케줄 커버리지를 받은 테스트의 사이드카에 `scheduledRuns`(병합한 구간 수), `scheduledShapes`, 색인이 잘려 구간 앞부분을 못 본 경우 `scheduledRunsTruncated=true`를 기록한다. 0이면 필드를 쓰지 않는다 | `ScheduledAttributionTest` |
-| BSA-REQ-030 | `TraceMergeMain`에 `--test-windows <tsv>`와 `--schedule-slack-ms <ms>`(기본 0)를 추가한다. 서비스 디렉터리의 `_scheduled/` 색인을 읽어, 각 테스트 구간과 겹치는 모양 exec를 그 서비스의 `<testId>.exec`에 병합한다. 옵션이 없으면 지금과 같다 | `TraceMergeMainTest`, `ScheduledWindowMergerTest` |
-| BSA-REQ-031 | 테스트킷은 `-Dpjacoco.test-windows=<파일>`이 있으면 스케줄 귀속 대상 테스트의 `시작<TAB>끝<TAB>testId`를 한 줄씩 덧붙인다 | `PjacocoTest` |
+| BSA-REQ-002 | 배치의 헤더 보유 레코드가 모두 같은 키를 가리키고 그 키가 등록돼 있으면, 리스너 호출 동안 그 테스트 store를 고정(pinned)한다. 호출 뒤 이전 컨텍스트로 되돌린다 | `MessagingBatchAdviceTest`, 포크 E2E |
+| BSA-REQ-003 | 배치에 서로 다른 키가 2개 이상이고 그중 하나라도 등록돼 있으면, 호출 동안 임시 store에 기록하고 호출이 끝날 때 등록된 각 테스트 store에 OR 병합한다(공유 귀속). 해당 테스트 사이드카에 `sharedBatches`를 기록하고 `mixedBatches` 메트릭을 올린다. 미등록 키의 레코드 처리분도 등록된 테스트에 함께 붙는다(계약으로 명시, D1) | `MessagingBatchAdviceTest`, 포크 E2E |
+| BSA-REQ-004 | 헤더가 하나도 없는 배치는 소비 스레드의 컨텍스트를 그대로 둔다. 헤더는 있으나 등록된 키가 하나도 없으면 차단(blocked)한다. **안전하지 않은 키가 하나라도 있으면 호출 전체를 차단**하고 `unsafeTestKeys`를 올린다 | `MessagingBatchAdviceTest` |
+| BSA-REQ-005 | 공유 귀속 중에 대상 테스트가 stop되면, stop 시점까지 임시 store에 쌓인 probe를 그 테스트에 병합한 뒤 flush한다. 같은 배치가 한 테스트에 두 번 집계되지 않는다 | `MessagingBatchAdviceTest` |
+| BSA-REQ-006 | 공유 귀속이 진행 중인 스레드에서 중첩 호출된 배치 리스너(필터링 어댑터 → 실제 어댑터)는 아무것도 바꾸지 않는다(바깥 호출이 결정) | `MessagingBatchAdviceTest` |
+| BSA-REQ-010 | `scheduleCapture=true`일 때 Spring `ScheduledMethodRunnable.run()`과 Quartz `Job.execute(JobExecutionContext)`(추상 상위 클래스가 선언한 것 포함)를 위빙한다. 기본값 false에서는 아무것도 위빙하지 않는다 | `ScheduleWeaveIT` |
+| BSA-REQ-011 | 스케줄 실행에 진입할 때 스레드에 컨텍스트가 없거나, 있더라도 트레이서 scope가 만든 store(`keySource`가 정확히 `trace`)이면 실행 전용 store를 만들어 고정하고, 끝나면 되돌린다. 고정·차단 상태이거나 그 밖의 컨텍스트(제어 평면·헤더·baggage·요청 진입)가 있으면 아무것도 하지 않는다 | `ScheduledRunRecorderTest`, `ScheduleWeaveIT` |
+| BSA-REQ-012 | 실행 전용 store는 레지스트리 밖에 둔다. 넘겨받은 trace store가 비어 있으면 레지스트리에서 버린다. 스케줄 캡처가 `DropAttributor`의 활성 테스트 수·`maxStores`·reaper 부담을 늘리지 않는다 | `ScheduledRunRecorderTest` |
+| BSA-REQ-013 | 실행이 끝나면 커버리지 모양(클래스별 probe 비트의 해시)을 계산한다. 처음 보는 모양이면 `_scheduled/<job>-<shape>.exec`를 쓴다(임시 파일 → 원자적 이동). 쓰기에 실패한 모양은 다음 주기 flush와 종료 때 다시 시도한다 | `ScheduledRunRecorderTest` |
+| BSA-REQ-014 | 실행 구간을 색인에 남긴다. 같은 잡·같은 모양이고 두 구간이 `scheduleCoalesceGapMillis` 이내로 붙어 있으면 한 구간으로 잇는다(시작은 min, 끝은 max). 색인은 메모리(최근 65,536구간)와 `_scheduled/runs-<jvm>-<seq>.tsv`에 둔다 | `ScheduledRunRecorderTest` |
+| BSA-REQ-015 | 모양 수가 JVM당 상한(1,024)을 넘으면 새 모양은 JVM당 하나인 overflow 모양(`overflow-<jvm>`)에 합친다(과귀속 방향). `scheduledShapeOverflow` 메트릭을 올린다 | `ScheduledRunRecorderTest` |
+| BSA-REQ-016 | 실행의 종료 처리와 테스트 stop의 병합이 겹쳐도 그 실행은 "실행 중"이나 "색인" 중 정확히 한 곳에서 보인다(빠지지도 두 번 기록되지도 않는다) | `ScheduledRunRecorderTest` |
+| BSA-REQ-017 | 색인 파일은 세그먼트로 돌린다(세그먼트당 125,000줄, 최근 8개 유지). 지워진 범위는 새 세그먼트 첫 줄 `#dropped-before`로 남긴다 | `ScheduledRunRecorderTest` |
+| BSA-REQ-020 | 테스트 종료 경로(제어 평면 stop, `CoverageControl.deactivate`, 종료 훅의 부분 덤프)에서, 스케줄 귀속 대상 테스트는 `[store 시작, 지금]`과 겹치는 스케줄 구간의 모양을 store에 OR 병합한 뒤 flush한다. 실행 중인 스케줄 실행은 현재 스냅샷을 병합한다 | `ScheduledAttributionTest`, 포크 E2E |
+| BSA-REQ-021 | 귀속 대상: 기본(`scheduleAttribution=optin`)은 스스로 표시한 테스트만이다(`start?scheduled=true`, `CoverageControl.claimScheduled(testId)`, 테스트킷 `@CoversScheduled`). `scheduleAttribution=all`이면 명시적으로 stop된 모든 테스트가 대상이다. 종료 훅의 부분 덤프에서는 표시한 테스트와 제어 평면으로 시작한 테스트만 대상이다(traceId store 제외) | `ScheduledAttributionTest`, `ControlEndpointTest` |
+| BSA-REQ-022 | 스케줄 커버리지를 받은 테스트의 사이드카에 `scheduledRuns`(병합한 구간 수 + probe가 있는 실행 중 실행 수), `scheduledShapes`(병합한 구간의 서로 다른 모양 수), 색인이 잘린 경우 `scheduledRunsTruncated=true`를 기록한다. 0이면 필드를 쓰지 않는다 | `ScheduledAttributionTest` |
+| BSA-REQ-030 | `TraceMergeMain`에 `--test-windows <파일 또는 디렉터리>`와 `--schedule-slack-ms <ms>`(기본 0)를 추가한다. 서비스 디렉터리의 `_scheduled/` 색인을 읽어, 각 테스트 구간과 겹치는 모양 exec를 그 서비스의 `<testId>.exec`에 병합한다. 옵션이 없으면 지금과 같다 | `TraceMergeMainTest`, `ScheduledWindowMergerTest` |
+| BSA-REQ-031 | 리포트 시점 병합은 `testId`와 색인의 exec 이름을 `TestKeys.isSafeExternalKey`로 검사한다. 위반한 줄은 건너뛰고 개수를 경고한다 | `ScheduledWindowMergerTest` |
+| BSA-REQ-032 | 테스트킷은 `-Dpjacoco.test-windows=<디렉터리>`가 있으면 스케줄 귀속 대상 테스트의 `시작<TAB>끝<TAB>testId`를 JVM별 파일 `windows-<jvm>.tsv`에 덧붙인다. 제어 URL이 없어도 동작한다 | `PjacocoWindowsTest` |
 | BSA-REQ-040 | 새 기능을 모두 끈 기본 설정에서 기존 테스트 전부가 그대로 통과한다. `HotPathGuardTest` 해시는 바뀌지 않는다 | 전체 회귀 |
 | BSA-REQ-041 | 새 advice와 recorder는 어떤 경우에도 애플리케이션 스레드로 예외를 던지지 않는다. 위빙 실패는 경고 후 계속한다 | `ScheduleWeaveIT`, 단위 테스트 |
+| BSA-REQ-042 | 구버전 에이전트에 `claimScheduled`가 없어도 테스트킷의 인-프로세스 활성화(`isReady`/`activate`/`deactivate`)는 그대로 동작한다 | `InProcessBridgeTest` |
 
 ## 4. 설계
 
-### 4.1 공통 기반: `TestStore.mergeFrom`
+### 4.1 공통 기반: `TestStore`의 병합과 진행 중 출처
 
-두 기능 모두 "다른 곳에서 모은 probe를 테스트 store에 OR 병합"이 필요하다. `TestStore`에 비-핫패스
-메서드를 하나 추가한다.
+`TestStore`에 비-핫패스 메서드를 추가한다. `record()`는 바꾸지 않는다.
 
 ```java
-/** OR-merge a snapshot into this store. Not on the probe hot path. */
-public void mergeFrom(Map<Long, ClassProbes> snapshot)
+public void mergeFrom(Map<Long, ClassProbes> snapshot)   // classId별 OR
+public void attachLiveSource(TestStore source)           // 공유 귀속 진행 중인 임시 store 등록
+public boolean detachLiveSource(TestStore source)        // 아직 붙어 있었으면 true
+public void absorbLiveSources()                          // 테스트 종료 시: 붙어 있는 것을 모두 병합하고 닫음
 ```
 
-- 같은 classId가 있으면 길이가 같은 probe 배열끼리 OR한다. 길이가 다르면(클래스 재정의) 건너뛴다.
-- 없으면 복사해 넣는다. `firstProbeAtMillis`가 0이면 채운다. reaper가 활동으로 보도록 `writes`를 올린다.
-- `record()`는 바꾸지 않는다. 핫패스에 분기가 추가되지 않는다.
+- `mergeFrom`: 같은 classId는 길이가 같은 probe 배열끼리 OR한다. 길이가 다르면(클래스 재정의) 건너뛴다.
+  없으면 복사해 넣는다. `firstProbeAtMillis`가 0이면 채우고 `writes`를 올린다.
+- 진행 중 출처는 store 안의 작은 락으로 보호한다. `absorbLiveSources`는 붙어 있는 임시 store의 현재
+  스냅샷을 병합하고 `sharedBatches`를 올린 뒤 목록을 비우고 닫힘으로 표시한다. 닫힌 뒤의
+  `detachLiveSource`는 false를 돌려주므로 같은 배치가 두 번 집계되지 않는다(BSA-REQ-005).
+- 레지스트리는 테스트 종료 경로(`closeForStop`, `stopUnlessEmpty`, `dumpRemainingAsPartial`)에서 빈 store
+  판정 **전에** 한 곳(`closing(store, explicitStop)`)을 거친다. 여기서 `absorbLiveSources`와 4.4.1의
+  스케줄 병합을 호출한다. idle flush와 cap 축출은 거치지 않는다.
 
 ### 4.2 배치 리스너 (G1)
 
@@ -104,25 +118,34 @@ public void mergeFrom(Map<Long, ClassProbes> snapshot)
 
 `@KafkaListener` 배치는 `BatchMessagingMessageListenerAdapter`를 거치므로 어댑터가 잡힌다. 브리지·합성
 메서드와 JDK·JaCoCo·ASM·에이전트 타입은 기존 규칙대로 제외한다. 첫 인자가 `List`인 `onMessage`는
-Kafka 배치 리스너 타입에서만 잡는다(다른 리스너의 우연한 `List` 인자를 건드리지 않기 위해서다).
+Kafka `GenericMessageListener` 하위 타입에서만 잡는다. 레코드 매처(첫 인자 `ConsumerRecord`/`Message`)와
+배치 매처는 첫 인자 타입으로 배타적이다.
 
 **결정 로직.** `MessagingAdvice.activateBatch(Object batch)`:
 
-1. `batch`를 `Iterable`로 돌며 각 원소에서 기존 `readHeader`로 키를 읽는다. 순서를 지킨 중복 없는 키
-   집합을 만든다.
-2. 키가 0개: `null`을 돌려준다(아무것도 바꾸지 않음, BSA-REQ-004).
-3. 각 키를 `TestKeys.isSafeExternalKey` → `registry.active(key, "header")`로 store에 대응시킨다.
-4. 대응된 store가 0개: `setBlocked()` (기존 단건 규칙과 같음).
-5. 서로 다른 키가 1개이고 store가 있으면: `setPinned(store)`.
-6. 서로 다른 키가 2개 이상: 레지스트리 밖 임시 `TestStore`를 만들어 `setPinned`한다. 종료 시
-   `snapshot()`을 대응된 각 store에 `mergeFrom`하고 `recordSharedBatch()`를 호출한다.
+1. 이 스레드에서 공유 귀속이 이미 진행 중이면 `null`(아무것도 바꾸지 않음, BSA-REQ-006).
+2. `batch`를 `Iterable`로 돌며 각 원소에서 기존 `readHeader`로 키를 읽어, 순서를 지킨 중복 없는 키
+   집합을 만든다. `Iterable`이 아니거나 키가 0개면 `null`.
+3. 안전하지 않은 키가 하나라도 있으면 키마다 `unsafeTestKeys`를 올리고 `setBlocked()`.
+4. 각 키를 `registry.active(key, "header")`로 store에 대응시킨다(strict에서 미등록이면 null).
+5. 대응된 store가 0개면 `setBlocked()`.
+6. 서로 다른 키가 1개면 `setPinned(store)`.
+7. 서로 다른 키가 2개 이상이면 레지스트리 밖 임시 `TestStore`를 만들어 `setPinned`하고, 대응된 각
+   store에 `attachLiveSource(임시)`한다. `mixedBatches`를 올리고 스레드에 진행 중 표시를 한다.
 
-종료(`deactivateBatch`)는 예외 여부와 무관하게 병합 후 이전 컨텍스트를 복원한다.
+종료(`deactivateBatch`)는 예외 여부와 무관하게: 임시 store가 있으면 스냅샷을 떠서 각 대상에
+`detachLiveSource`가 true일 때만 `mergeFrom` + `sharedBatches` 증가, 진행 중 표시 해제, 이전 컨텍스트 복원.
 
-**6번을 공유 귀속으로 한 이유.** 병렬 실행에서는 한 poll에 여러 테스트의 레코드가 섞이는 것이 보통이다.
+**3번(안전하지 않은 키 → 전체 차단)의 이유.** 기존 계약은 "거부된 외부 키의 커버리지는 다른 exec로 새지
+않는다"이다. 경로 문자나 제어문자가 든 키는 정상 테스트 러너가 만들지 않는 입력이므로, 그 배치를 등록된
+테스트에 붙이지 않는다.
+
+**7번(공유 귀속)의 이유와 범위.** 병렬 실행에서는 한 poll에 여러 테스트의 레코드가 섞이는 것이 보통이다.
 섞인 배치를 버리면 배치가 우연히 한 테스트 것일 때만 귀속돼 exec가 실행마다 달라진다. 공유 귀속은 각
-테스트가 자기 레코드 처리분을 항상 받는다(다른 테스트 처리분이 더 붙을 수 있다). TIA에서는 누락이
-과선택보다 위험하다. 대가는 테스트별 커버리지의 정밀도이며, `sharedBatches`로 드러낸다. → **결정 D1**
+테스트가 자기 레코드 처리분을 항상 받는다. 대가는 정밀도다: 같은 배치의 다른 레코드(다른 테스트, 이미
+끝나 미등록이 된 테스트) 처리분이 함께 붙는다. 미등록 키가 섞였다고 배치 전체를 막으면, 먼저 끝난
+테스트의 남은 메시지 때문에 다른 테스트의 귀속이 실행마다 달라지므로 막지 않는다. `sharedBatches`로
+드러낸다. → **결정 D1**
 
 ### 4.3 스케줄 캡처 (G2)
 
@@ -130,67 +153,105 @@ Kafka 배치 리스너 타입에서만 잡는다(다른 리스너의 우연한 `
 
 **위빙 (`ScheduleInboundActivator`, `scheduleCapture=true`일 때만).**
 
-| 대상 | 메서드 | 잡 이름 |
+| 대상 타입 | 메서드 | 잡 이름 |
 |---|---|---|
-| `org.springframework.scheduling.support.ScheduledMethodRunnable` | `run()` | `getMethod()`의 `<선언 클래스>#<메서드>` |
-| `org.quartz.Job` 구현체 (추상 아님) | `execute(JobExecutionContext)` | `quartz-<JobDetail 키>`, 못 읽으면 구현 클래스 이름 |
+| `org.springframework.scheduling.support.ScheduledMethodRunnable` | `run()` (무인자) | `getMethod()`의 `<선언 클래스>#<메서드>`. 못 읽으면 `getTarget()`의 클래스 이름, 그것도 없으면 `unknown` |
+| `org.quartz.Job`의 하위 타입 중 `execute`를 선언한 클래스(인터페이스·합성 제외, **추상 포함**) | `execute(JobExecutionContext)` (추상·브리지 제외) | `quartz-<JobDetail 키>`, 못 읽으면 실행 객체의 클래스 이름 |
 
-잡 이름은 리플렉션으로 읽는다(에이전트는 Spring·Quartz에 컴파일·런타임 의존이 없다). 파일 이름으로 쓸 수
-있게 `[A-Za-z0-9._$#-]` 밖의 문자는 `_`로 바꾸고 120바이트로 자른다.
+- 타입 매처는 기존 메시징 매처와 같은 틀이다: 인터페이스·합성·JDK·에이전트·JaCoCo·ASM 제외 +
+  `declaresMethod(named("execute"))` + `failSafe(hasSuperType(named("org.quartz.Job")))`. 추상 클래스를
+  빼지 않는다. `QuartzJobBean`은 추상 클래스이고 `execute`를 `final`로 선언하므로, 빼면 그 하위 잡이
+  하나도 잡히지 않는다.
+- advice는 `ScheduleAdvice.Spring`과 `ScheduleAdvice.Quartz` 두 내부 클래스로 나눈다(ByteBuddy는 advice
+  클래스당 진입·종료 한 쌍이다).
+- 잡 이름은 리플렉션으로 읽는다(에이전트는 Spring·Quartz에 의존하지 않는다).
+
+**잡 이름 → 파일 stem (`ScheduleNames`).**
+
+1. CGLIB 접미사(`$$SpringCGLIB$$…`, `$$EnhancerBySpringCGLIB$$…` 등)를 뗀다.
+2. `[A-Za-z0-9._$#-]` 밖의 문자와, 다른 `.` 바로 뒤의 `.`, 맨 앞의 `.`을 `_`로 바꾼다.
+3. 앞 80자 + `-` + 원래 이름(UTF-8)의 SHA-1 앞 8자리.
+
+손실 변환(치환·절단)으로 서로 다른 잡이 같은 stem이 되지 않게 원래 이름의 해시를 붙인다. exec 이름은
+`<stem>-<shape 12자리>`이고 최대 102바이트다.
 
 **실행 수명주기 (`ScheduledRunRecorder`).**
 
 ```
 begin(jobName):
-  pinned면 → null (아무것도 안 함)
+  닫혔거나 pinned면 → null
   prev = CoverageContext.get()
-  prev가 있고 prev.keySource()가 "trace"가 아니면 → null   // 테스트·요청의 컨텍스트는 그대로 둔다
-  store = new TestStore(jobName, now, null)                 // 레지스트리 밖
-  inFlight에 등록, CoverageContext.setPinned(store)
-  return Run(jobName, store, startMillis, prev)
+  prev가 있고 prev.keySource()가 "trace"가 아니면 → null     // 테스트·요청의 컨텍스트는 그대로 둔다
+  prev가 있고 비어 있으면 → registry.discardIfEmpty(prev), prev = null   // BSA-REQ-012
+  store = new TestStore(jobStem, now, null)                   // 레지스트리 밖
+  락 안에서 inFlight에 등록, CoverageContext.setPinned(store)
+  return Run(jobStem, store, startMillis, prev)
 
 end(run):
   CoverageContext.restore(run.prev, false)
-  inFlight에서 제거
-  snapshot = store.snapshot(); 비었으면 끝
-  shape = sha1(정렬된 classId + probe 비트)[0..12)
-  처음 보는 (job, shape)면: 메모리에 보관 + `_scheduled/<job>-<shape>.exec` 쓰기
-  색인에 구간 추가(4.3.1)
+  snapshot = store.snapshot()                                 // 이 스레드만 쓰므로 여기서 확정
+  shape = sha1(정렬된 classId + probe 비트)[0..12)             // 비어 있으면 생략
+  락 안에서:
+    inFlight.remove(run)이 false면 → return                    // close()가 이미 처리
+    비어 있지 않으면: 모양 등록(4.3.2) + 구간 게시(4.3.1)
+  락 밖에서: 저장 안 된 모양 exec 쓰기
+
+close():                                                      // 종료 훅
+  락 안에서: 닫힘 표시, inFlight의 각 실행을 현재 스냅샷·현재 시각으로 게시하고 비움
+  락 밖에서: 저장 안 된 모양 exec 쓰기, 색인 flush
 ```
 
+- **원자성 (BSA-REQ-016):** `begin`·`end`·`close`·`mergeInto`(4.4.1)는 recorder 락 하나를 쓴다. `end`는
+  "inFlight 제거 + 구간 게시"를 한 임계 구역에서 한다. 스냅샷과 해시는 락 밖에서 먼저 만들므로, 그 사이의
+  `mergeInto`는 이 실행을 inFlight에서 온전한 스냅샷으로 본다. 디스크 쓰기는 락 밖이다.
 - **트레이서 scope를 넘겨받는 이유:** OTel javaagent의 스케줄링 계측은 `ScheduledMethodRunnable.run()`
-  **바깥**에서 새 root span의 scope를 연다. 그러면 진입 시점에 이미 `TraceScopeBridge.enter`가 만든
-  traceId store가 컨텍스트에 있다. 이 store는 `keySource`가 `trace` 하나뿐이다(요청 스레드의 store는
+  바깥에서 새 root span의 scope를 연다. 그러면 진입 시점에 이미 `TraceScopeBridge.enter`가 만든 traceId
+  store가 컨텍스트에 있다. 이 store는 `keySource`가 `trace` 하나뿐이다(요청 스레드의 store는
   `ServletAdvice`가 `otel`·`brave`·`baggage`·`header`를, 테스트 스레드의 store는 `control`을 남긴다).
-  이 경우에만 넘겨받아 고정하고, 끝나면 원래 store로 되돌린다. 넘겨받은 traceId store는 비어 있는 채
-  레지스트리에 남아 reaper가 빈 exec로 flush한다(지금도 계측 코드를 실행하지 않은 trace는 빈 exec가
-  된다. 빈 store의 flush를 생략하는 정리는 후속 과제로 둔다).
-- **고정(pinned)하는 이유:** Spring 6.1+의 observation과 Sleuth는 `run()` 안에서 새 trace scope를 연다. 고정하지 않으면
-  `TraceScopeBridge.enter`가 컨텍스트를 traceId store로 바꿔, 실행의 커버리지가 테스트와 매핑할 수 없는
-  `<traceId>.exec`로 간다. 고정하면 트레이서 유무와 관계없이 `_scheduled/`로 모인다.
-- **모양 단위로 파일을 쓰는 이유:** 실행마다 파일을 쓰면 파일 수가 `실행 시간 / 주기`다. 1초 주기 잡 하나가
-  10분에 exec 600개와 사이드카 600개를 만든다. 스케줄 실행은 "할 일 없음"과 "일함" 같은 소수의 모양을
-  반복하므로, 모양당 파일 하나와 구간 색인으로 같은 정보를 담는다. → **결정 D3**
-- **모양 exec의 내용:** 세션 id는 파일 stem, 시각은 그 모양을 처음 본 실행의 시작·끝이다. 사이드카
-  JSON은 쓰지 않는다(색인이 그 역할을 한다).
-- **상한:** 모양은 JVM당 1,024개까지다. 넘으면 그 잡의 새 모양을 `<job>-overflow` 하나에 OR로 합치고
-  파일을 다시 쓴다(BSA-REQ-015).
+- **빈 trace store를 버리는 이유:** 넘겨받은 traceId store를 레지스트리에 두면 실행마다 빈 store가 40초
+  (idle 30초 + 유예 10초)씩 남는다. 100ms 주기 잡이면 400개가 쌓여 `maxStores`(1,000)와 활성 테스트 수를
+  잠식하고 빈 exec를 틱마다 만든다. 진입 시점에는 그 store를 다른 스레드가 쓰고 있을 수 없으므로(scope를
+  연 직후이고 앱 코드가 아직 돌지 않았다) 비어 있으면 레지스트리에서 뺀다. 실행 중에 다른 스레드가 같은
+  trace로 scope를 열면 레지스트리가 새 store를 만든다. 진입 시점에 이미 probe가 있으면(예: `includes=*`로
+  Spring 래퍼까지 계측) 버리지 않고 두며, 그 store는 지금처럼 매핑 안 된 trace exec가 된다.
+- **고정(pinned)하는 이유:** Spring 6.1+의 observation과 Sleuth는 `run()` 안에서 새 trace scope를 연다.
+  고정하지 않으면 `TraceScopeBridge.enter`가 컨텍스트를 traceId store로 바꾼다. 고정하면 트레이서 유무와
+  관계없이 `_scheduled/`로 모인다.
 
 #### 4.3.1 구간 색인
 
 구간 = `(startMillis, endMillis, execStem)`.
 
-- **잇기:** 같은 잡의 직전 구간과 모양이 같고 `새 시작 − 직전 끝 ≤ scheduleCoalesceGapMillis`(기본
-  1000)면 직전 구간의 끝만 늘린다. 20ms 주기로 같은 일을 반복하는 잡은 구간 하나로 남는다. 주기가 간격
-  기준보다 긴 잡은 실행마다 구간 하나다.
-- **잇기의 오차:** 두 실행 사이의 빈 시간에 완전히 들어가는 테스트도 그 모양을 받는다. 오차는 간격 기준
-  이하의 시간이고, 붙는 것은 바로 앞뒤에 실행된 같은 모양이다.
-- **메모리:** 최근 65,536구간의 링이다. 넘쳐서 밀려난 가장 최근 구간의 끝 시각을 `truncatedBefore`로
-  기억한다.
-- **파일:** `runs-<pid>-<nonce>.tsv`, 한 줄에 `start<TAB>end<TAB>execStem`. 덧붙이기만 한다. 이어진
-  구간은 끝 시각이 늘어난 줄이 다시 쓰인다. 읽는 쪽은 "어느 줄이든 겹치면 그 모양을 포함"으로 해석하므로
-  중복 줄은 무해하다. 쓰는 시점은 1초 주기 데몬 스레드(`pjacoco-sched-flush`), 제어 평면 stop, 종료
-  훅이다. 줄 수 상한은 1,000,000이고 넘으면 경고 1회 후 파일 기록을 멈춘다(메모리 색인은 계속 동작).
+- **잇기:** 같은 잡의 직전 구간과 모양이 같고 두 구간이 `scheduleCoalesceGapMillis`(기본 1000) 이내로
+  붙어 있으면(`새 시작 ≤ 직전 끝 + gap` 이고 `새 끝 ≥ 직전 시작 − gap`) 직전 구간을
+  `시작 = min, 끝 = max`로 넓힌다. 같은 잡의 겹친 실행이 순서가 바뀌어 끝나도 범위를 잃지 않는다.
+- **잇기의 오차:** 두 실행 사이의 빈 시간에 완전히 들어가는 테스트도 그 모양을 받는다. 오차는 gap 이하의
+  시간이고, 붙는 것은 바로 앞뒤에 실행된 같은 모양이다.
+- **메모리:** 삽입 순서를 지키는 집합에 최근 65,536구간을 둔다. 넓어진 구간은 꼬리로 옮긴다(계속 이어지는
+  구간이 가장 오래된 칸에 머물다 밀려나지 않게). 밀려난 구간은 잡별 "직전 구간" 표에서도 지우고
+  `truncatedBefore = max(truncatedBefore, 밀려난 구간의 끝)`으로 기억한다. 테스트 시작 시각이
+  `truncatedBefore` 이하면 잘린 것으로 본다.
+- **파일:** `runs-<jvm>-<seq>.tsv`, 한 줄에 `start<TAB>end<TAB>execStem`. `<jvm>`은 `DropAttributor`의
+  JVM 토큰(`<pid>-<nonce>`)과 같은 방식이다. 덧붙이기만 한다. 넓어진 구간은 새 값의 줄이 다시 쓰인다.
+  읽는 쪽은 "어느 줄이든 겹치면 그 모양을 포함"으로 해석하므로 중복 줄은 무해하다.
+- **쓰는 시점:** 1초 주기 데몬 스레드(`pjacoco-sched-flush`)와 `close()`. 제어 평면 stop에서는 쓰지 않는다
+  (에이전트 안 귀속은 메모리 색인을 쓰고, 리포트 시점 귀속은 drain 대기 뒤에 읽는다).
+- **세그먼트 (BSA-REQ-017):** 세그먼트가 125,000줄에 이르면 `<seq>`를 올려 새 파일을 연다. 9번째 세그먼트를
+  열 때 가장 오래된 것을 지우고, 지운 줄들의 최대 끝 시각을 새 세그먼트 첫 줄
+  `#dropped-before<TAB><millis>`로 남긴다. 디스크의 색인은 JVM당 최대 1,000,000줄이다.
+
+#### 4.3.2 모양
+
+- 모양 = 스냅샷의 `(classId 오름차순, probe 비트)`에 대한 SHA-1 앞 12자리. 키는 `<jobStem>-<shape>`.
+- recorder 락 아래의 맵에 `키 → (불변 스냅샷, 저장 여부)`로 둔다. 처음 보는 키만 등록한다.
+- **상한과 overflow (BSA-REQ-015):** 등록된 모양이 1,024개면 새 모양은 등록하지 않고 JVM당 하나인 overflow
+  누적기에 OR한다(copy-on-write: 새 맵을 만들어 참조를 바꾼다). 그 실행의 구간은 `overflow-<jvm>`를
+  가리킨다. overflow 파일은 변경이 있을 때 주기 flush에서 다시 쓴다. 파일 이름에 JVM 토큰이 들어가므로
+  출력 디렉터리를 같이 쓰는 다른 JVM과 겹치지 않는다. 잡 수와 무관하게 overflow는 JVM당 파일 하나다.
+- **저장 실패 복구 (BSA-REQ-013):** "관측한 모양"과 "저장에 성공한 모양"을 구분한다. 저장 안 된 모양은
+  매 `end` 뒤, 주기 flush, `close()`에서 다시 쓴다. 끝내 실패하면 종료 때 경고한다.
+- **모양 exec의 내용:** 세션 id는 exec 이름, 시각은 그 모양을 처음 본 실행의 시작·끝이다. 같은 내용의
+  파일을 여러 JVM이 써도 원자적 이동이라 결과가 같다. 사이드카 JSON은 쓰지 않는다.
 
 ### 4.4 스케줄 귀속 (G3)
 
@@ -198,48 +259,68 @@ end(run):
 
 #### 4.4.1 에이전트 안에서 (제어 평면 · 인-프로세스)
 
-에이전트가 테스트의 시작·끝과 스케줄 구간을 같은 시계로 안다. 시계 차이 문제가 없다.
+에이전트가 테스트의 시작·끝과 스케줄 구간을 같은 시계로 안다.
 
-- 대상 표시: `TestStore`에 `claimsScheduled` 플래그를 둔다.
+- **대상 표시:** `TestStore.claimsScheduled` 플래그.
   - `POST /__coverage__/test/start?testId=..&scheduled=true`
-  - `CoverageControl.claimScheduled(String testId)` (추가 메서드. 기존 `activate`/`deactivate` 서명은
-    그대로 둔다. 구버전 에이전트에는 없으므로 테스트킷은 리플렉션 조회 실패를 무시한다)
-  - 에이전트 옵션 `scheduleAttribution=all`이면 플래그와 무관하게 모든 테스트가 대상이다.
-- 병합 시점: `TestStoreRegistry`의 `closeForStop`과 `stopUnlessEmpty`에서 store를 꺼낸 직후, 빈 store
-  판정 **전**에 `ScheduleAttribution.mergeInto(store, store.startedAtMillis(), now)`를 호출한다.
-  레지스트리는 `ScheduleAttribution` 인터페이스(널 가능)만 안다.
-- `mergeInto`는 메모리 색인에서 겹치는 구간의 모양을 `store.mergeFrom`하고, 실행 중인 실행의 현재
-  스냅샷도 병합한다. 병합한 구간 수·모양 수·잘림 여부를 store에 남겨 사이드카에 쓴다.
-- trace 모드의 idle flush(reaper)와 cap 축출에서는 병합하지 않는다. 그 store는 테스트가 아니라 traceId
-  이고, 테스트 구간을 에이전트가 모른다. 이 경우는 4.4.2로 처리한다.
+  - `CoverageControl.claimScheduled(String testId)` — 추가 메서드다. `activate` 뒤에 부른다. 기존
+    `activate`/`deactivate` 서명은 그대로다.
+- **연결:** 레지스트리는 널 가능한 `ScheduleAttribution` 인터페이스 하나만 안다.
+  ```java
+  void onTestClosing(TestStore store, long nowMillis, boolean explicitStop)
+  ```
+  4.1의 `closing(store, explicitStop)`이 호출한다. `closeForStop`과 `stopUnlessEmpty`는
+  `explicitStop=true`, `dumpRemainingAsPartial`은 `false`다.
+- **대상 판정 (BSA-REQ-021):** `store.claimsScheduled()`이면 대상이다. `scheduleAttribution=all`이면
+  `explicitStop`이거나 `keySource`에 `control`이 있는 store도 대상이다. 종료 훅에서 남은 traceId store는
+  표시하지 않은 한 대상이 아니다.
+- **병합:** recorder 락 안에서 `[store.startedAtMillis(), now]`와 겹치는 구간의 모양과, 실행 중인 실행의
+  현재 스냅샷을 `store.mergeFrom`한다. 결과(구간 수, 모양 수, 잘림)를 store에 남겨 사이드카에 쓴다.
+- trace 모드의 idle flush와 cap 축출에서는 병합하지 않는다. 그 store는 traceId이고 테스트 구간을
+  에이전트가 모른다. 이 경우는 4.4.2로 처리한다.
 
 #### 4.4.2 리포트 시점 (trace 모드 · 분산)
 
 `TraceMergeMain`에 옵션을 추가한다.
 
 ```
---test-windows <tsv>        # 줄마다: startMillis<TAB>endMillis<TAB>testId
---schedule-slack-ms <ms>    # 테스트 구간을 앞뒤로 넓힌다. 기본 0
+--test-windows <파일 또는 디렉터리>   # 줄마다: startMillis<TAB>endMillis<TAB>testId. 디렉터리면 그 안의 *.tsv 전부
+--schedule-slack-ms <ms>             # 테스트 구간을 앞뒤로 넓힌다. 기본 0
 ```
 
-- 기존 병합(`TraceCoverageMerger`)이 끝난 뒤, 서비스 디렉터리마다 `_scheduled/runs-*.tsv`를 모두 읽는다.
-- 각 테스트 구간과 겹치는 줄의 `execStem`을 모아 `_scheduled/<execStem>.exec`를 읽고, 리포트의
-  `<service>/<testId>.exec`에 OR 병합한다. 파일이 없으면 새로 만든다.
-- `testId`는 `TestIdNormalizer.normalize`를 거쳐 trace-map의 값과 같은 문자열이 되게 한다.
-- 구간 시각은 러너 시계, 색인 시각은 SUT 시계다. 호스트가 다르면 어긋나므로 `--schedule-slack-ms`로
-  보정한다. 같은 호스트(docker-compose 등)에서는 0이면 된다.
-- `TraceCoverageMerger`는 최상위 `*.exec`만 읽으므로 `_scheduled/`의 모양 exec가 테스트로 잘못 세어지지
-  않는다.
+- 기존 병합이 끝난 뒤, `TraceMergeMain`이 서비스 디렉터리마다 `ScheduledWindowMerger`를 부른다
+  (`DistributedCollector`·`DistributedCoverageMerger`·`TraceCoverageMerger`는 고치지 않는다).
+- `_scheduled/runs-*.tsv`를 모두 읽고, 각 테스트 구간과 겹치는 줄의 exec를 리포트의
+  `<service>/<testId>.exec`에 OR 병합한다. 파일이 없으면 만든다. 리포트 디렉터리가 없으면 만든다
+  (`_scheduled/`만 있는 서비스는 기존 병합이 디렉터리를 만들지 않는다).
+- **경로 안전 (BSA-REQ-031):** `testId`(`TestIdNormalizer.normalize` 뒤)와 색인의 exec 이름은
+  `TestKeys.isSafeExternalKey`를 통과해야 한다. 위반한 줄은 건너뛰고 개수를 경고한다.
+- **오류 처리:** `--test-windows` 경로가 없으면 종료 코드 1. `--schedule-slack-ms`가 숫자가 아니거나
+  음수면 2. 색인이 가리키는 exec가 없거나 손상됐으면 경고 후 계속한다. 형식이 틀린 줄은 건너뛰고 개수를
+  경고한다.
+- **색인 잘림:** `#dropped-before` 시각 이하에서 시작하는 테스트 구간이 있으면 그 수를 경고한다.
+- **시계:** 구간 시각은 러너 시계, 색인 시각은 SUT 시계다. 호스트가 다르면 `--schedule-slack-ms`로 보정한다.
 
 #### 4.4.3 테스트킷
 
-- `testkit-core`: `Pjacoco.start(testId, shardId, boolean scheduled)` 추가(기존 2인자는 `false`로 위임).
-  `Pjacoco.stop`은 `scheduled`로 시작한 테스트에 대해 `-Dpjacoco.test-windows`가 있으면 구간 한 줄을
-  덧붙인다(동기화 + append, 탭·개행이 든 testId는 건너뜀).
-- `testkit-core`: `InProcessBridge.claimScheduled(testId)` 추가.
-- `testkit-junit5`: `@CoversScheduled`(클래스·메서드). `PjacocoExtension`과 `PjacocoInProcessExtension`이
-  이를 읽어 위 API를 호출한다.
-- JUnit 4는 코어 API를 직접 부르거나 `scheduleAttribution=all`을 쓴다(전용 규칙은 이번에 만들지 않는다).
+- `testkit-core`
+  - `Pjacoco.start(testId, shardId, boolean scheduled)`: 기존 2인자는 `false`로 위임한다. `scheduled`면
+    요청에 `&scheduled=true`를 붙이고 `ConcurrentHashMap<String, Long>`에 시작 시각을 넣는다(testId는
+    invocation마다 고유하다).
+  - `Pjacoco.stop`: 맵에서 항상 꺼낸다. 꺼낸 값이 있고 `-Dpjacoco.test-windows=<디렉터리>`가 있으면
+    `windows-<pid>-<nonce>.tsv`에 한 줄을 덧붙인다(디렉터리 생성, 정적 락, 줄 하나를 한 번의 write로).
+    JVM마다 파일이 달라 포크된 테스트 JVM끼리 겹치지 않는다. 탭·개행이 든 testId는 쓰지 않는다. 실패는
+    삼킨다.
+  - 창 기록은 `Pjacoco.enabled()`(제어 URL 유무)와 무관하다. 제어 평면 없이 trace 모드로 도는 테스트도
+    창을 남긴다.
+  - `InProcessBridge.claimScheduled(testId)`: 메서드 조회를 **별도의 try/catch**로 한다. 구버전
+    에이전트에서 조회가 실패해도 `isReady`/`activate`/`deactivate` 핸들은 살아 있다(BSA-REQ-042).
+- `testkit-junit5`
+  - `@CoversScheduled`(클래스·메서드). 메서드 → 클래스 순으로 찾는다.
+  - `PjacocoExtension`: 표시가 있으면 `start(…, true)`.
+  - `PjacocoInProcessExtension`: `activate` 뒤에 `claimScheduled`. 인-프로세스 경로는 에이전트 안 귀속을
+    쓰므로 창 파일을 쓰지 않는다.
+- JUnit 4는 코어 API를 직접 부르거나 `scheduleAttribution=all`을 쓴다.
 
 ### 4.5 옵션 · 메트릭 · 출력
 
@@ -248,41 +329,48 @@ end(run):
 | 옵션 | 기본값 | 의미 |
 |---|---|---|
 | `scheduleCapture` | `false` | 스케줄 진입점 위빙과 `_scheduled/` 기록 |
-| `scheduleAttribution` | `optin` | `optin`: 표시한 테스트만 병합. `all`: stop되는 모든 테스트에 병합 |
+| `scheduleAttribution` | `optin` | `optin`: 표시한 테스트만 병합. `all`: 명시적으로 stop된 모든 테스트에 병합 |
 | `scheduleCoalesceGapMillis` | `1000` | 같은 잡·같은 모양의 구간을 잇는 최대 간격 |
 
-배치 리스너는 새 옵션 없이 `testKeyHeader`를 따른다.
+- 잘못된 값(`scheduleAttribution`이 `optin`·`all`이 아님, gap이 숫자가 아니거나 음수)은 `parse()`에서 바로
+  경고를 남기고 기본값을 쓴다(시작 로그에 보인다).
+- 배치 리스너는 새 옵션 없이 `testKeyHeader`를 따른다.
+- Gradle·Maven 플러그인에는 넣지 않는다. 두 플러그인은 지금도 기본 옵션(`destfile`, `port`, `includes`,
+  `excludes`, `aggregate`, `junit4Auto`)만 다루고 `testKeyHeader`·`traceKeyAutoCreate`·`unattributedExec`는
+  `-javaagent` 인자로 직접 준다.
 
-**메트릭 (`Metrics.summary`에 덧붙임, 기존 키 이름·순서 유지).**
+**메트릭 (`Metrics.summary` 끝에 덧붙임, 기존 키 이름·순서 유지).**
 `mixedBatches`, `scheduledRuns`, `scheduledShapes`, `scheduledShapeOverflow`, `scheduledRunsMerged`.
 
 **출력 구조.**
 
 ```
 <destfile>/
-  <testId>.exec / <testId>.json        # 사이드카에 scheduledRuns·scheduledShapes·sharedBatches (있을 때만)
+  <testId>.exec / <testId>.json        # 사이드카에 sharedBatches·scheduledRuns·scheduledShapes·
+                                       # scheduledRunsTruncated (있을 때만)
   _scheduled/
     <job>-<shape>.exec                 # 모양당 하나
-    runs-<pid>-<nonce>.tsv             # 구간 색인
+    overflow-<jvm>.exec                # 모양 상한을 넘었을 때만
+    runs-<jvm>-<seq>.tsv               # 구간 색인 세그먼트
   _diagnostics/ ...                    # 기존
 ```
 
-`TraceCoverageMerger`와 테스트킷·플러그인은 `_scheduled/`를 최상위 테스트 exec로 취급하지 않는다(하위
-디렉터리라 기존 스캔에 걸리지 않는다).
+### 4.6 스레드 안전 · 실패 격리 · 종료 순서
 
-### 4.6 스레드 안전과 실패 격리
-
-- `ScheduledRunRecorder`의 모양 맵은 `ConcurrentHashMap`, 색인과 파일 쓰기는 recorder 락 하나로 보호한다.
-  락은 실행 종료 시 한 번만 잡는다(probe 경로에서는 잡지 않는다).
+- recorder 락은 실행의 시작·끝과 테스트 종료 때만 잡는다. probe 경로에서는 잡지 않는다.
 - advice 진입·종료는 `suppress = Throwable.class`이고, recorder의 공개 메서드는 모든 `Throwable`을
   삼키고 `swallowedExceptions`를 올린다.
 - 파일 쓰기 실패는 경고 후 메모리 색인만으로 계속한다(에이전트 안 귀속은 그대로 동작).
+- **종료 훅 순서:** reaper 정지 → `pjacoco-sched-flush` 정지(`shutdown` 후 2초 대기, 진행 중인 쓰기를 끊지
+  않는다) → `dumpRemainingAsPartial`(실행 중 실행의 스냅샷을 병합하려면 recorder가 살아 있어야 한다) →
+  `recorder.close()` → 진단 exec → aggregate → 제어 엔드포인트 정지 → trace-map → summary.
+- `close()` 뒤의 `begin`은 null을 돌려주고, 늦게 도착한 stop의 병합은 메모리 색인으로 그대로 동작한다.
 
 ## 5. 결정이 필요한 항목
 
 | # | 질문 | 이 문서의 선택 | 대안 |
 |---|---|---|---|
-| D1 | 키가 섞인 배치 | 등장한 모든 테스트에 공유 귀속 | 아무에게도 주지 않고 `_ambiguous` (정밀하나 병렬에서 실행마다 결과가 달라짐) |
+| D1 | 키가 섞인 배치 | 등록된 모든 테스트에 공유 귀속. 안전하지 않은 키가 있으면 전체 차단 | 아무에게도 주지 않고 `_ambiguous` (정밀하나 병렬에서 실행마다 결과가 달라짐) |
 | D2 | 시간 구간이 겹치는 스케줄 테스트가 둘 | 둘 다에 병합 (과선택 있음, 누락 없음). 정밀도가 필요하면 `@ResourceLock`으로 스케줄 테스트끼리 직렬화 | 겹치면 병합하지 않음 |
 | D3 | 스케줄 exec의 단위 | 모양당 파일 하나 + 구간 색인 | 실행당 파일 하나 (단순하나 파일 수 = 실행 시간/주기) |
 | D4 | 귀속 대상 기본값 | 표시한 테스트만 (`optin`) | 모든 테스트 (`all`): 누락은 없으나 짧은 주기 잡의 빈 틱이 모든 테스트에 붙음 |
@@ -299,6 +387,9 @@ end(run):
   trace를 구분할 수 없다.
 - **핫패스에서 여러 store로 동시 기록(fan-out store):** 기각. `TestStore.record`에 분기가 추가된다.
   호출이 끝날 때 병합하는 방식으로 같은 결과를 얻는다.
+- **trace store가 비어 있을 때만 넘겨받기:** 기각. 기본값 `includes=*`에서는 Spring의 실행 래퍼가 먼저
+  probe를 남겨, OTel + Spring 조합에서 넘겨받기가 일어나지 않는다. 이 조건이 막으려던 경우(테스트의
+  trace가 흐르는 소비자 스레드가 `Job.execute`를 직접 부름)는 7장의 한계로 둔다.
 
 ## 7. 한계
 
@@ -311,17 +402,56 @@ end(run):
 - **실행이 넘긴 작업:** 스케줄 실행이 executor·메시지·HTTP로 넘긴 작업은 스케줄 store로 가지 않는다.
 - **테스트 구간 이후의 실행:** 테스트는 스케줄 실행이 일어날 때까지 스스로 기다려야 한다(Awaitility 등).
   stop 이후에 시작된 실행은 그 테스트에 붙지 않는다.
-- **색인 보존:** 메모리 색인은 최근 65,536구간이다. 그보다 오래된 구간에 걸친 테스트는
-  `scheduledRunsTruncated`로 표시된다.
+- **trace가 흐르는 스레드의 직접 호출:** 서블릿이 아닌 진입점(메시지 소비자, WebFlux, gRPC)에서 테스트의
+  trace가 흐르는 스레드가 `ScheduledMethodRunnable.run()`이나 `Job.execute(ctx)`를 직접 부르면, 그
+  store도 `keySource`가 `trace`뿐이라 스케줄 실행으로 넘겨받는다. 그 부분은 테스트의 trace exec가 아니라
+  `_scheduled/`로 간다.
+- **공유 귀속 중 stop:** 섞인 배치를 처리하는 도중 stop된 테스트는 stop 시점까지의 probe만 받는다.
+- **중첩 배치 어댑터:** 필터링 어댑터가 일부 레코드를 걸러도 바깥 호출이 본 키 전체에 귀속한다.
+- **색인 보존:** 메모리 색인은 최근 65,536구간, 디스크 색인은 JVM당 최근 1,000,000줄이다. 그보다 오래된
+  범위에 걸친 테스트는 `scheduledRunsTruncated`(에이전트 안) 또는 병합기 경고(리포트 시점)로 드러난다.
+- **기존 경로의 미검증 testId:** `TraceCoverageMerger`는 trace-map의 testId를 검사 없이 파일 이름으로
+  쓴다(이 사이클 이전부터). 이번에는 새 병합기만 검사한다.
 - **검증 범위:** 위빙 대상은 통합 테스트의 라이브러리 버전(Spring 5.3, Spring Kafka 2.9, Spring AMQP 2.4,
-  Quartz 2.3)으로만 확인한다. Spring 6.1+의 `ScheduledMethodRunnable` 내부 observation과의 상호작용은
-  고정(pinned) 규칙으로 설계했으나 이번 사이클에서 실행으로 확인하지 않는다.
+  Quartz 2.3)으로만 확인한다. Spring 6.1+의 내부 observation, OTel javaagent의 스케줄링 계측과의
+  상호작용은 규칙(고정, 넘겨받기)으로 설계했고 단위·통합 테스트에서 Brave scope로 흉내 낸 것까지만
+  확인한다.
 
 ## 8. 테스트 전략
 
 | 층 | 대상 | 방법 |
 |---|---|---|
-| 단위 (`agent/src/test`) | `TestStore.mergeFrom`, `MessagingAdvice.activateBatch`, `ScheduledRunRecorder`(모양·잇기·상한·색인 파일), `ScheduleAttribution` 병합, `ScheduledWindowMerger`, 옵션·메트릭 | 가짜 시계 주입, 임시 디렉터리 |
-| 통합 (`integrationTest`) | 실제 Spring Kafka/AMQP 배치 리스너 타입과 `ScheduledMethodRunnable`·Quartz `Job` 위빙 | ByteBuddy self-attach, 기존 `MessagingWeaveIT` 방식 |
+| 단위 (`agent/src/test`) | `TestStore` 병합·진행 중 출처, `MessagingAdvice.activateBatch`, `ScheduleNames`, `ScheduledRunRecorder`(모양·잇기·상한·세그먼트·경합), 에이전트 안 귀속, `ScheduledWindowMerger`, 옵션·메트릭 | 가짜 시계 주입, 임시 디렉터리, 래치로 순서를 고정한 경합 테스트 |
+| 통합 (`integrationTest`) | 실제 Spring Kafka/AMQP 배치 리스너 타입과 `ScheduledMethodRunnable`·Quartz `Job`(추상 상위 클래스 포함) 위빙 | ByteBuddy self-attach, 기존 `MessagingWeaveIT` 방식 |
 | 포크 E2E (`e2e` 태그) | 실제 shaded jar를 붙인 자식 JVM에서 순차·병렬 `@Scheduled`, Kafka 배치(단일 키·섞인 키) | 1장의 실험을 회귀 테스트로 옮김. 옵션을 끄면 실패하는지 확인 |
-| 회귀 | 기본 설정에서 기존 스위트 전체 | `./gradlew :agent:test :agent:integrationTest :agent:e2eTest` |
+| 회귀 | 기본 설정에서 기존 스위트 전체 | `:agent:test :agent:integrationTest :agent:e2eTest :agent:e2eCondyTest :agent:e2eJakartaTest`, 테스트킷 4개 모듈, `:gradle-plugin:test`. main 소스는 `javac --release 8`로 Java 8 API만 쓰는지 따로 확인 |
+
+## 9. 외부 리뷰 반영 (개정 2)
+
+리뷰어: Gemini Neon, GPT Terra (기준 `43486bb`). 판정은 설계 needs_revision 2건, 계획 needs_revision 1건 +
+approved_with_conditions 1건이었다.
+
+| 항목 | 처리 | 반영 위치 / 기각 근거 |
+|---|---|---|
+| A1 Quartz 매처가 `QuartzJobBean`을 놓침 | 반영 | 4.3 위빙 표, BSA-REQ-010. 타입에서 추상을 빼지 않고 메서드에서 추상·브리지를 뺀다 |
+| A2 `end()`의 inFlight 제거와 색인 추가 사이 공백 | 반영 | 4.3 수명주기, BSA-REQ-016 |
+| A3 잇기의 순서·축출 결함 | 반영 | 4.3.1 (min/max, 꼬리로 이동, `truncatedBefore = max`, 비교는 이하) |
+| A4 overflow 누적의 동시성·손실 | 반영 | 4.3.2. 잡별이 아니라 JVM당 overflow 하나로 줄여 버킷 수 문제도 없앴다 |
+| A5 잡 이름 절단 충돌 | 반영 | 4.3 `ScheduleNames` |
+| A6 리포트 시점 병합의 경로 안전·오류 동작 | 반영 | 4.4.2, BSA-REQ-031 |
+| A7 테스트킷 창 기록의 상태·동시성 | 반영 | 4.4.3, BSA-REQ-032 (JVM별 파일, 제어 URL과 무관) |
+| B1 넘겨받은 빈 trace store 누적 | 반영 | 4.3, BSA-REQ-012 (비어 있으면 진입 시 버림) |
+| B2 섞인 배치 병합과 stop의 경합 | 반영 | 4.1 진행 중 출처, BSA-REQ-005 |
+| B3 종료 훅 덤프에서의 스케줄 귀속 범위, 메서드 이름 불일치 | 반영 | 4.4.1, BSA-REQ-021 (`onTestClosing(store, now, explicitStop)`로 통일) |
+| B4 넘겨받기를 store가 비어 있을 때로 한정 | **기각** | 기본 `includes=*`에서 Spring 래퍼가 먼저 probe를 남겨 OTel + Spring에서 넘겨받기가 동작하지 않게 된다. 남는 경우는 7장에 적었다 |
+| B5 `InProcessBridge.resolve()`의 try 분리 | 반영 | 4.4.3, BSA-REQ-042 |
+| B6 `ControlEndpoint` 배선, flush 데몬 종료 | 반영 | stop 시 색인 flush를 없애 배선 자체가 필요 없다(4.3.1). 데몬은 graceful 종료(4.6) |
+| B7 advice 클래스 분리, 테스트 이름 불일치 | 반영 | 4.3, 3장의 테스트 이름 |
+| B8 중첩 어댑터 이중 집계, 집계 경계 | 반영 | 4.2 1번, BSA-REQ-006, BSA-REQ-022 |
+| B9 종료 순서, 옵션 검증 시점, 출력 트리, 회귀 명령 | 반영 | 4.5, 4.6, 8장 |
+| C1 등록된 키 + 안전하지 않은 키 | 반영 | 4.2 3번, BSA-REQ-004 (전체 차단) |
+| C1 등록된 키 + 미등록 키 | **계약으로 명시** | 차단하지 않는다. 먼저 끝난 테스트의 남은 메시지가 다른 테스트의 귀속을 실행마다 바꾸기 때문이다(4.2, BSA-REQ-003) |
+| C2 모양 exec 첫 쓰기 실패 복구 | 반영 | 4.3.2, BSA-REQ-013 |
+| C3 Gradle·Maven 플러그인에 옵션 추가 | **기각** | 두 플러그인은 지금도 고급 옵션(`testKeyHeader` 등)을 다루지 않는다. 이번 옵션만 넣으면 일관되지 않는다(4.5) |
+| C4 색인 줄 상한 도달 뒤 조용한 누락 | 반영 | 4.3.1 세그먼트, BSA-REQ-017, 4.4.2 경고 |
+| testseam/pjacoco main으로 rebase | **이번에 하지 않음** | 사용자가 이 저장소에서 작업하라고 지시했다. 옮길 때 전제를 다시 확인한다(문서 머리말) |
