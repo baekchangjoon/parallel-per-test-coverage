@@ -342,6 +342,72 @@ java -cp <pjacoco-agent.jar> io.pjacoco.agent.output.TraceMergeMain \
   - **OpenTelemetry** — [`agent/e2e/tainted-spring-distributed-coverage.sh`](agent/e2e/tainted-spring-distributed-coverage.sh): tainted-spring(diary→Kafka `diary.created`→mindgraph `DiaryCreatedConsumer`, 별도 JVM). OTel javaagent 2.11.0 + pjacoco 이중 주입, W3C `traceparent` 전파. downstream mindgraph(Kafka consumer) 커버리지가 동일 testId로 귀속(842B/1072B).
   - 두 스크립트는 `assumeTrue`(Docker + 환경 경로) 게이트의 JUnit `{LegacyTram,TaintedSpring}DistributedE2E`로도 실행되며, 환경 부재 시 skip됩니다.
 
+## 스케줄 실행의 테스트별 귀속
+
+스케줄러가 시계로 시작한 실행(Spring `@Scheduled`, Quartz `Job`)에는 테스트 식별 값을 실어 올 헤더도
+부모 trace도 없습니다. 그래서 기본 동작에서는 그 코드가 어느 테스트의 `.exec`에도 들어가지 않습니다.
+`scheduleCapture=true`는 이 실행을 따로 기록해 두었다가, **테스트의 시간 구간과 겹치는 실행**의
+커버리지를 그 테스트에 합칩니다.
+
+```bash
+java -javaagent:pjacoco-agent.jar=destfile=coverage,port=6310,includes=com.example.*,scheduleCapture=true \
+     -jar your-app.jar
+```
+
+**테스트 쪽 표시.** 기본값(`scheduleAttribution=optin`)에서는 스케줄 작업을 검증한다고 표시한 테스트만
+받습니다. 표시하지 않은 테스트는 지금과 똑같습니다.
+
+```java
+@CoversScheduled                       // testkit-junit5. 클래스에 붙이면 그 클래스의 모든 테스트
+@Test
+void 만료된_주문은_야간_잡이_취소한다() {
+    createExpiredOrder();
+    await().untilAsserted(() -> assertThat(orderStatus()).isEqualTo(CANCELLED));   // 잡이 돌 때까지 테스트가 기다린다
+}
+```
+
+테스트킷 없이 쓰는 경우에는 `POST /__coverage__/test/start?testId=…&scheduled=true`(블랙박스) 또는
+`CoverageControl.claimScheduled(testId)`(인-프로세스, `activate` 뒤)로 표시합니다.
+
+**남는 파일.** 스케줄 실행은 같은 일을 반복하므로 실행마다가 아니라 **커버리지 모양마다** exec 하나를
+씁니다(예: "할 일 없음" 틱과 "일한" 틱). 언제 어느 모양이 실행됐는지는 색인에 남습니다.
+
+```
+coverage/_scheduled/
+  com.example.OrderJob#cancelExpired-1f3a9c0e-40a159249e5a.exec   # <잡>-<모양>.exec
+  runs-<pid>-<nonce>-000000.tsv                                   # 시작<TAB>끝<TAB>exec 이름
+```
+
+**합쳐지는 시점.**
+
+- **제어 평면 / 인-프로세스** (에이전트가 테스트의 시작·끝을 아는 경우): 테스트가 stop될 때 에이전트가
+  바로 합칩니다. 사이드카의 `scheduledRuns`·`scheduledShapes`로 확인합니다.
+- **trace 모드 / 여러 서비스** (에이전트가 테스트 경계를 모르는 경우): 테스트킷이 테스트의 시간 구간을
+  남기고(`-Dpjacoco.test-windows=<디렉터리>`), 병합 CLI가 리포트 시점에 합칩니다.
+
+  ```bash
+  java -cp pjacoco-agent.jar io.pjacoco.agent.output.TraceMergeMain \
+       --shared /shared --map /shared/trace-map.properties --report /report \
+       --test-windows /shared/windows          # 줄마다 시작<TAB>끝<TAB>testId
+       # --schedule-slack-ms 200               # 러너와 서비스의 시계가 다르면 구간을 넓힌다
+  ```
+
+**알아 둘 한계.**
+
+- 귀속 기준은 **시간 구간의 겹침**입니다. 원인을 따지지 않으므로, 구간이 겹치는 표시된 테스트가 둘이면
+  둘 다 받습니다. 정밀도가 필요하면 스케줄 테스트끼리 동시에 돌지 않게 하세요(예: `@ResourceLock("scheduler")`).
+- 틱 한 번이 여러 테스트의 데이터를 함께 처리하면 그 실행은 테스트별로 나눌 수 없습니다.
+- 할 일이 없는 틱의 커버리지도 구간이 겹치면 붙습니다.
+- 테스트가 끝난 뒤에 시작된 실행은 그 테스트에 붙지 않습니다. 테스트가 스스로 기다려야 합니다.
+- 스케줄 실행이 다시 executor·메시지·HTTP로 넘긴 작업은 따라가지 않습니다.
+- 대상은 Spring `ScheduledMethodRunnable`(`@Scheduled`)과 Quartz `Job.execute`입니다.
+  `TaskScheduler.schedule(Runnable)` 직접 호출, `ScheduledExecutorService`, 리액티브·코루틴 `@Scheduled`는
+  대상이 아닙니다. 실행 확인은 Spring 5.3·Quartz 2.3으로 했습니다.
+- 메모리 색인은 최근 65,536구간, 디스크 색인은 JVM당 최근 1,000,000줄을 유지합니다. 그보다 오래된 범위에
+  걸친 테스트는 사이드카의 `scheduledRunsTruncated`나 병합 CLI의 경고로 드러납니다.
+
+설계와 근거: [`docs/superpowers/specs/2026-12-22-batch-and-scheduled-attribution-design.md`](docs/superpowers/specs/2026-12-22-batch-and-scheduled-attribution-design.md)
+
 ## 에이전트 직접 사용 (저수준)
 
 플러그인 없이 에이전트 jar를 직접 `-javaagent`로 다룰 수도 있습니다.
@@ -423,7 +489,10 @@ testId의 stop은 text/binary 모두 **404**(≤1.4.0의 text 경로는 거짓 `
 | `incompleteAttributionThreshold` | 드롭 비율(`droppedProbes/(dropped+recorded)`)이 이 값을 **초과할 때만** 사이드카에 `incompleteAttribution`을 표기. 단일 active 테스트에 섞인 배경-스레드 미세 노이즈의 오표기를 억제(예 `0.05`). 기본 `0.0`=드롭 있으면 표기(현행). `droppedProbes`/`recordedProbes`는 임계와 무관하게 항상 노출. | `0.0` |
 | `excludeGenerated` | Spring CGLIB(`$$SpringCGLIB$$`, `$$EnhancerBySpringCGLIB$$`, `$$FastClassBySpringCGLIB$$`, `$$EnhancerByCGLIB$$`)·Hibernate(`$HibernateProxy$`) 생성 프록시를 계측에서 제외. 사용자 `excludes`와 **합쳐서** 적용되며(`excludes=a*` → `a*:<생성 프록시 패턴>`), 원래 클래스는 그대로 계측된다. 리포트에서 매칭되지 않는 classId를 없애려는 목적. `false`면 이전 동작. | `true` |
 | `unattributedExec` | 어떤 테스트에도 귀속되지 않은 probe를 카운터만 남기지 않고 진단용 exec로 저장: `_startup`(테스트 store가 생기기 전), `_unattributed`(테스트 사이, active 0개), `_ambiguous`(active 2개 이상), `_single-active`(active 1개지만 스레드 컨텍스트 없음 — 해당 테스트의 `droppedProbes`에는 계속 집계). 종료 시 `_diagnostics/<이름>-<pid>-<nonce>.exec`로 작성(같은 이름의 testId exec를 덮어쓰지 않고, 컨테이너마다 PID가 1이어도 JVM별 랜덤 nonce로 구분되어 같은 볼륨을 공유해도 충돌하지 않음). per-test exec들과 합치면 전체 실행 집계와 같다. | `false` |
-| `testKeyHeader` | 지정한 헤더 값을 testId로 사용(trace id보다 우선). HTTP 요청 헤더, 그리고 메시지 컨슈머(JMS `MessageListener`(javax/jakarta), Spring JMS `SessionAwareMessageListener`, Spring Kafka 레코드 리스너, Spring AMQP `MessageListener`/`ChannelAwareMessageListener`)의 메시지 헤더(Kafka 헤더·JMS 프로퍼티·AMQP 헤더)에서 읽는다. 리스너 호출 동안 컨텍스트를 고정(트레이서 scope가 덮어쓰지 못함)하고 끝나면 이전 컨텍스트로 되돌린다. 키는 일반 레지스트리 규칙을 따른다(strict면 `start`된 testId만, `autoRegister=true`면 자동 생성). 헤더가 있는데 거부된 경우(미등록, 또는 `/`·`\`·`..`·제어문자 포함·UTF-8 200바이트 초과)에는 trace id로 넘어가지 않고 그 요청/메시지를 어떤 테스트에도 귀속하지 않는다. 경로처럼 생긴 키는 `autoRegister`와 무관하게 거부되고 `unsafeTestKeys` 메트릭으로 집계된다. Kafka 배치 리스너는 아직 대상이 아님. | — (끔) |
+| `testKeyHeader` | 지정한 헤더 값을 testId로 사용(trace id보다 우선). HTTP 요청 헤더, 그리고 메시지 컨슈머(JMS `MessageListener`(javax/jakarta), Spring JMS `SessionAwareMessageListener`, Spring Kafka 레코드·배치 리스너, Spring AMQP `MessageListener`/`ChannelAwareMessageListener`와 그 배치 리스너)의 메시지 헤더(Kafka 헤더·JMS 프로퍼티·AMQP 헤더)에서 읽는다. 리스너 호출 동안 컨텍스트를 고정(트레이서 scope가 덮어쓰지 못함)하고 끝나면 이전 컨텍스트로 되돌린다. 키는 일반 레지스트리 규칙을 따른다(strict면 `start`된 testId만, `autoRegister=true`면 자동 생성). 헤더가 있는데 거부된 경우(미등록, 또는 `/`·`\`·`..`·제어문자 포함·UTF-8 200바이트 초과)에는 trace id로 넘어가지 않고 그 요청/메시지를 어떤 테스트에도 귀속하지 않는다. 경로처럼 생긴 키는 `autoRegister`와 무관하게 거부되고 `unsafeTestKeys` 메트릭으로 집계된다. **배치 리스너**(Kafka `List<ConsumerRecord>`/`ConsumerRecords`, AMQP `onMessageBatch`)는 레코드들의 헤더로 정한다: 헤더가 모두 같은 테스트면 그 테스트로, 서로 다른 테스트가 섞여 있으면 등록된 테스트 모두에 함께 귀속하고 사이드카에 `sharedBatches`로 표시한다(이미 끝난 테스트의 레코드 처리분도 함께 붙는다). 경로처럼 생긴 키가 하나라도 있으면 그 호출 전체를 어떤 테스트에도 귀속하지 않는다. | — (끔) |
+| `scheduleCapture` | 스케줄 실행(Spring `@Scheduled`, Quartz `Job`)마다 전용 store에 기록해 `_scheduled/` 아래에 남기고, 테스트 시간 구간과 겹치는 실행의 커버리지를 그 테스트에 합친다. [스케줄 실행의 테스트별 귀속](#스케줄-실행의-테스트별-귀속) 참고. | `false` |
+| `scheduleAttribution` | `optin`: 스스로 표시한 테스트(`@CoversScheduled`, `start?scheduled=true`)만 스케줄 커버리지를 받는다. `all`: 명시적으로 stop된 모든 테스트가 받는다(누락은 없지만 짧은 주기 잡의 빈 틱이 모든 테스트에 붙는다). | `optin` |
+| `scheduleCoalesceGapMillis` | 같은 잡이 같은 커버리지로 반복 실행될 때, 이 간격(ms) 이내로 붙은 실행을 색인의 한 구간으로 잇는다. | `1000` |
 | `commitSha` | manifest 헤더에 기록(또는 env `PJACOCO_COMMIT`) | — |
 
 ## 산출물
@@ -434,7 +503,10 @@ coverage/
   T1.json        # 사이드카: testId·result·classCount·retryCount·shardId·status·durationMs · droppedProbes/recordedProbes/incompleteAttribution(손실 시)
                  #   · flushCount·generation·keySource(control/header/otel/brave/baggage…)·firstProbeAtMillis·lastProbeAtMillis …
                  #   같은 testId가 다시 flush되면(generation>0) exec는 기존 파일과 OR 병합되고 사이드카의 classCount·recordedProbes는 병합된 exec 기준
+                 #   · sharedBatches(여러 테스트가 섞인 배치를 나눠 받은 횟수)·scheduledRuns·scheduledShapes·scheduledRunsTruncated(스케줄 실행을 합친 경우)
   _diagnostics/_startup-<pid>-<nonce>.exec … # unattributedExec=true일 때만: 귀속되지 않은 probe의 진단용 exec
+  _scheduled/<잡>-<모양>.exec           # scheduleCapture=true일 때만: 스케줄 실행의 커버리지(모양당 파일 하나)
+  _scheduled/runs-<pid>-<nonce>-<seq>.tsv # 그 모양이 언제 실행됐는지: 시작<TAB>끝<TAB>exec 이름
   manifest.json  # 전역 헤더: schemaVersion·jacocoVersion·commitSha·precision (premain 1회)
 ```
 
@@ -542,7 +614,7 @@ docs/                   # 설계 스펙 · 배포 가이드 · 리서치 보고�
 
 **인-프로세스 경로의 제약**:
 - 비동기·스레드풀로 넘긴 작업의 커버리지는 그 테스트로 귀속되지 않습니다 — **baggage 경로(`test.id` 헤더 / JUnit 자동 처리)를 사용할 때**. 트레이서(OTel/Brave)가 활성이고 `traceKeyAutoCreate=true`이면 단일 서비스 내 async 핸드오프는 귀속됩니다([트레이서 trace context 소비](#트레이서-trace-context-소비-비동기-per-test-커버리지) 참고).
-- **앱 배경 스레드(스케줄러·풀 등)가 계측 코드를 실행하면** context가 없어 드롭됩니다. 이때 (1) 동시 active 테스트가 **2개 이상이면 어느 테스트로도 표기하지 않고** 전역 `ambiguousDrops` 메트릭으로만 집계(병렬 오표기 방지), (2) 정확히 1개면 그 테스트의 `droppedProbes` **카운트로만** 귀속됩니다 — 커버리지가 그 테스트의 `.exec`에 들어가는 것이 아니며, "혼자 active였다"는 휴리스틱이므로 **무관한 배경 스레드(다른 테스트가 남긴 스레드 포함)의 드롭도 그 테스트에 집계될 수 있습니다**. 단일 active의 미세 노이즈 오표기는 `incompleteAttributionThreshold`로 억제하세요. **권장:** `includes`를 프로덕션 패키지로 좁히면(예 `com.foo.*`) 무관한 배경 스레드의 드롭 자체를 줄일 수 있고, 배경 스레드 커버리지가 테스트에 귀속돼야 한다면 트레이서 + `traceKeyAutoCreate=true`를 쓰세요.
+- **앱 배경 스레드(스케줄러·풀 등)가 계측 코드를 실행하면** context가 없어 드롭됩니다. 이때 (1) 동시 active 테스트가 **2개 이상이면 어느 테스트로도 표기하지 않고** 전역 `ambiguousDrops` 메트릭으로만 집계(병렬 오표기 방지), (2) 정확히 1개면 그 테스트의 `droppedProbes` **카운트로만** 귀속됩니다 — 커버리지가 그 테스트의 `.exec`에 들어가는 것이 아니며, "혼자 active였다"는 휴리스틱이므로 **무관한 배경 스레드(다른 테스트가 남긴 스레드 포함)의 드롭도 그 테스트에 집계될 수 있습니다**. 단일 active의 미세 노이즈 오표기는 `incompleteAttributionThreshold`로 억제하세요. **권장:** `includes`를 프로덕션 패키지로 좁히면(예 `com.foo.*`) 무관한 배경 스레드의 드롭 자체를 줄일 수 있고, **요청에서 executor로 넘어간 작업**의 커버리지가 테스트에 귀속돼야 한다면 트레이서 + `traceKeyAutoCreate=true`를 쓰세요. **스케줄러가 시계로 시작한 실행**(`@Scheduled`, Quartz)은 트레이서로 귀속되지 않습니다 — 요청에서 이어진 trace가 없어 새 traceId의 exec로 가거나 드롭됩니다. 이 경우는 `scheduleCapture=true`를 쓰세요([스케줄 실행의 테스트별 귀속](#스케줄-실행의-테스트별-귀속)).
 - `@Test(timeout)` / `@Rule Timeout` 은 별도 스레드(JUnit `FailOnTimeout`)에서 실행됩니다. **동작 변화
   (v1.2.0+):** 손실 가시화를 위해 이 실행분은 빈 store로 폐기되지 않고 **`incompleteAttribution`로 표기된
   `.exec`**(+사이드카)로 flush됩니다 — 이전엔 `.exec`가 아예 없었습니다. "timeout이면 `.exec` 없음"을

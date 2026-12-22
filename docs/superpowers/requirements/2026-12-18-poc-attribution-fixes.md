@@ -25,6 +25,7 @@ v2.1.0(REQ-MM, PR #38) 위에 얹는 다음 사이클이며, REQ-MM-015의 "신�
 - #1 이력은 JVM 메모리에만 있음: 에이전트 재시작 후 같은 키가 오면 덮어씀.
 - #4 `lastProbeAtMillis`는 reaper tick/flush 시점 해상도(최선 노력). `firstProbeAtMillis`는 첫 신규 클래스 기록 시각.
 - #5 Kafka 배치 리스너, `@KafkaListener`가 아닌 순수 `KafkaConsumer.poll` 루프, 리액티브 컨슈머는 대상 아님.
+  (배치 리스너와 스케줄 실행은 다음 사이클에서 다룬다: [`../specs/2026-12-22-batch-and-scheduled-attribution-design.md`](../specs/2026-12-22-batch-and-scheduled-attribution-design.md))
   헤더 키는 strict 레지스트리에서 `start`된 testId만 받음(`autoRegister=true`로 완화).
 
 ## 리뷰 반영 (PR #6)

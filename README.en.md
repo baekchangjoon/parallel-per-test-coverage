@@ -279,6 +279,73 @@ executor.setTaskDecorator(new org.springframework.core.task.support.ContextPropa
 Without it, trace context does not propagate to the async thread, so that work's coverage is not
 attributed to the same store.
 
+## Per-test attribution of scheduled executions
+
+An execution the scheduler starts by the clock (Spring `@Scheduled`, a Quartz `Job`) has neither a header
+nor a parent trace to carry a test id, so by default its code reaches no test's `.exec`.
+`scheduleCapture=true` records these executions separately and merges the ones that **overlap a test's
+time window** into that test.
+
+```bash
+java -javaagent:pjacoco-agent.jar=destfile=coverage,port=6310,includes=com.example.*,scheduleCapture=true \
+     -jar your-app.jar
+```
+
+**Marking the test.** With the default (`scheduleAttribution=optin`) only tests that say they exercise
+scheduled work take it. An unmarked test behaves exactly as before.
+
+```java
+@CoversScheduled                       // testkit-junit5; on a class it covers every test of the class
+@Test
+void expiredOrdersAreCancelledByTheNightlyJob() {
+    createExpiredOrder();
+    await().untilAsserted(() -> assertThat(orderStatus()).isEqualTo(CANCELLED));   // the test waits for the job
+}
+```
+
+Without the testkit, mark the test with `POST /__coverage__/test/start?testId=…&scheduled=true` (black box)
+or `CoverageControl.claimScheduled(testId)` (in-process, after `activate`).
+
+**What is written.** A scheduled job repeats the same work, so one exec is written per **coverage shape**,
+not per execution (for example an idle tick and a tick that did work). An index records when each shape ran.
+
+```
+coverage/_scheduled/
+  com.example.OrderJob#cancelExpired-1f3a9c0e-40a159249e5a.exec   # <job>-<shape>.exec
+  runs-<pid>-<nonce>-000000.tsv                                   # start<TAB>end<TAB>exec name
+```
+
+**When it is merged.**
+
+- **Control plane / in-process** (the agent sees the test's start and end): the agent merges when the test
+  stops. Check `scheduledRuns` / `scheduledShapes` in the sidecar.
+- **Tracer mode / several services** (the agent does not see test boundaries): the testkit writes each
+  test's window (`-Dpjacoco.test-windows=<dir>`) and the merge CLI merges at report time.
+
+  ```bash
+  java -cp pjacoco-agent.jar io.pjacoco.agent.output.TraceMergeMain \
+       --shared /shared --map /shared/trace-map.properties --report /report \
+       --test-windows /shared/windows          # start<TAB>end<TAB>testId per line
+       # --schedule-slack-ms 200               # widen the windows if runner and service clocks differ
+  ```
+
+**Limits to know.**
+
+- Attribution is by **overlap in time**, not by cause: two marked tests whose windows overlap both get the
+  execution. If that matters, keep scheduled tests from running together (e.g. `@ResourceLock("scheduler")`).
+- One tick that processes the data of several tests cannot be split between them.
+- The coverage of an idle tick is attributed too when its interval overlaps.
+- An execution that starts after the test ended is not part of it: the test has to wait for the job.
+- Work a scheduled execution hands on to an executor, a message or an HTTP call is not followed.
+- Covered: Spring `ScheduledMethodRunnable` (`@Scheduled`) and Quartz `Job.execute`. Not covered:
+  `TaskScheduler.schedule(Runnable)` called directly, `ScheduledExecutorService`, reactive/coroutine
+  `@Scheduled`. Verified by running with Spring 5.3 and Quartz 2.3.
+- The in-memory index keeps the latest 65,536 intervals, the on-disk index the latest 1,000,000 lines per
+  JVM. A test reaching further back is flagged by `scheduledRunsTruncated` in its sidecar or by a warning of
+  the merge CLI.
+
+Design and rationale (Korean): [`docs/superpowers/specs/2026-12-22-batch-and-scheduled-attribution-design.md`](docs/superpowers/specs/2026-12-22-batch-and-scheduled-attribution-design.md)
+
 ## Using the agent directly (low level)
 
 You can also drive the agent jar with `-javaagent` yourself, without the plugin.
@@ -353,7 +420,10 @@ can reach it can start/stop/flush collection (be especially careful on shared CI
 | `junit4Auto` | let the agent handle JUnit 4 in-process tests automatically | `true` |
 | `excludeGenerated` | exclude Spring CGLIB (`$$SpringCGLIB$$`, `$$EnhancerBySpringCGLIB$$`, `$$FastClassBySpringCGLIB$$`, `$$EnhancerByCGLIB$$`) and Hibernate (`$HibernateProxy$`) generated proxies from instrumentation. **Merged** with your `excludes` (`excludes=a*` → `a*:<generated patterns>`); the original classes are still instrumented. Removes class ids no report can match. `false` restores the old behaviour. | `true` |
 | `unattributedExec` | keep probes that reached no test in diagnostic execs instead of only counting them: `_startup` (before any test store existed), `_unattributed` (between tests, 0 active), `_ambiguous` (2+ active), `_single-active` (1 active but no thread context — still counted in that test's `droppedProbes`). Written at shutdown as `_diagnostics/<name>-<pid>-<nonce>.exec`, so they never overwrite a test exec of the same name and several JVMs can share one directory (the random per-JVM nonce keeps containers that all run as pid 1 apart). Together with the per-test execs they add up to the whole-run aggregate. | `false` |
-| `testKeyHeader` | use this header's value as the testId (wins over the trace id). Read from HTTP request headers and from message consumers — JMS `MessageListener` (javax/jakarta), Spring JMS `SessionAwareMessageListener`, Spring Kafka record listeners, Spring AMQP `MessageListener`/`ChannelAwareMessageListener` (Kafka header / JMS property / AMQP header). The context is pinned for the listener call (a tracer scope can't replace it) and restored afterwards. Keys follow the normal registry contract (strict: only `start`ed testIds; `autoRegister=true` creates them). When the header is present but refused (unregistered, or containing `/`, `\`, `..`, control characters, or longer than 200 UTF-8 bytes) the request/message does not fall through to the trace id: it is credited to no test. Path-like keys are refused even with `autoRegister` and counted in the `unsafeTestKeys` metric. Kafka batch listeners are not covered yet. | — (off) |
+| `testKeyHeader` | use this header's value as the testId (wins over the trace id). Read from HTTP request headers and from message consumers — JMS `MessageListener` (javax/jakarta), Spring JMS `SessionAwareMessageListener`, Spring Kafka record and batch listeners, Spring AMQP `MessageListener`/`ChannelAwareMessageListener` and their batch variants (Kafka header / JMS property / AMQP header). The context is pinned for the listener call (a tracer scope can't replace it) and restored afterwards. Keys follow the normal registry contract (strict: only `start`ed testIds; `autoRegister=true` creates them). When the header is present but refused (unregistered, or containing `/`, `\`, `..`, control characters, or longer than 200 UTF-8 bytes) the request/message does not fall through to the trace id: it is credited to no test. Path-like keys are refused even with `autoRegister` and counted in the `unsafeTestKeys` metric. **Batch listeners** (Kafka `List<ConsumerRecord>`/`ConsumerRecords`, AMQP `onMessageBatch`) are decided from the headers of their records: if they all name one test the call goes to that test; if they name several, it is shared by every registered test in the batch and the sidecar says so in `sharedBatches` (the records of a test that has already ended ride along). If any key looks like a path, the whole call is credited to no test. | — (off) |
+| `scheduleCapture` | record each scheduled execution (Spring `@Scheduled`, Quartz `Job`) in its own store, keep it under `_scheduled/`, and merge the executions that overlap a test's time window into that test. See [Per-test attribution of scheduled executions](#per-test-attribution-of-scheduled-executions). | `false` |
+| `scheduleAttribution` | `optin`: only tests that say so (`@CoversScheduled`, `start?scheduled=true`) take scheduled coverage. `all`: every explicitly stopped test takes it (nothing is missed, but the idle ticks of a frequent job land on every test). | `optin` |
+| `scheduleCoalesceGapMillis` | when a job repeats with the same coverage, executions within this gap (ms) of each other are one interval in the index. | `1000` |
 | `commitSha` | written to the manifest header (or env `PJACOCO_COMMIT`) | — |
 
 ## Output
@@ -364,7 +434,10 @@ coverage/
   T1.json        # sidecar: testId, result, classCount, retryCount, shardId, status, durationMs, incompleteAttribution/droppedProbes/attribution (on loss),
                  #   flushCount, generation, keySource (control/header/otel/brave/baggage…), firstProbeAtMillis, lastProbeAtMillis, …
                  #   when the same testId flushes again (generation>0) the exec is OR-merged with the file on disk and the sidecar's classCount/recordedProbes describe the merged exec
+                 #   sharedBatches (mixed batches shared with other tests), scheduledRuns/scheduledShapes/scheduledRunsTruncated (scheduled executions merged in)
   _diagnostics/_startup-<pid>-<nonce>.exec … # only with unattributedExec=true: diagnostic execs for probes no test received
+  _scheduled/<job>-<shape>.exec           # only with scheduleCapture=true: coverage of scheduled executions, one file per shape
+  _scheduled/runs-<pid>-<nonce>-<seq>.tsv # when each shape ran: start<TAB>end<TAB>exec name
   manifest.json  # global header: schemaVersion, jacocoVersion, commitSha, precision (once, at premain)
 ```
 
@@ -469,8 +542,12 @@ whole-run aggregate file, failure isolation / memory cap / observability, jacoco
   "sole active test" heuristic, **drops from unrelated background threads (including threads leaked by
   other tests) can be counted against it**. Suppress small-noise mis-attribution in the single-active
   case with `incompleteAttributionThreshold`. **Recommended:** narrowing `includes` to your production
-  packages (e.g. `com.foo.*`) reduces the background-thread drops themselves; if background-thread
-  coverage must be attributed to the test, use a tracer + `traceKeyAutoCreate=true`.
+  packages (e.g. `com.foo.*`) reduces the background-thread drops themselves; if the coverage of **work handed
+  from a request to an executor** must be attributed to the test, use a tracer + `traceKeyAutoCreate=true`.
+  **Executions the scheduler starts by the clock** (`@Scheduled`, Quartz) are not attributed by a tracer:
+  no trace continues from a request, so they go to an exec under a new traceId or are dropped. Use
+  `scheduleCapture=true` for those
+  ([Per-test attribution of scheduled executions](#per-test-attribution-of-scheduled-executions)).
 - `@Test(timeout)` / `@Rule Timeout` run on a separate thread (JUnit `FailOnTimeout`). **Behavior change
   (v1.2.0+):** for loss visibility, that run is no longer discarded as an empty store but **flushed as an
   `.exec` flagged `incompleteAttribution`** (+ sidecar) — previously there was no `.exec` at all. Scripts/tests

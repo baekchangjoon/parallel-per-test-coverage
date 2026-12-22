@@ -4,7 +4,7 @@
 - 기준 커밋: `5e1c381` (PR #6 머지, v2.1.0 + PoC 귀속 수정)
 - 구현 계획: [`../plans/2026-12-22-batch-and-scheduled-attribution.md`](../plans/2026-12-22-batch-and-scheduled-attribution.md)
 - REQ 네임스페이스: `BSA-REQ-0XX`
-- 상태: **개정 2** — 외부 리뷰(Gemini Neon, GPT Terra) 반영. 항목별 처리는 9장
+- 상태: **개정 2, 구현됨** — 외부 리뷰(Gemini Neon, GPT Terra) 반영. 항목별 처리는 9장
 - 작업 저장소: `baekchangjoon/parallel-per-test-coverage` (사용자 지시). `testseam/pjacoco` v3.0.0으로 옮기는 일은
   이 사이클 밖이며, 옮길 때 옵션 개수·좌표 전제를 다시 확인해야 한다
 
@@ -414,8 +414,8 @@ close():                                                      // 종료 훅
   쓴다(이 사이클 이전부터). 이번에는 새 병합기만 검사한다.
 - **검증 범위:** 위빙 대상은 통합 테스트의 라이브러리 버전(Spring 5.3, Spring Kafka 2.9, Spring AMQP 2.4,
   Quartz 2.3)으로만 확인한다. Spring 6.1+의 내부 observation, OTel javaagent의 스케줄링 계측과의
-  상호작용은 규칙(고정, 넘겨받기)으로 설계했고 단위·통합 테스트에서 Brave scope로 흉내 낸 것까지만
-  확인한다.
+  상호작용은 규칙(고정, 넘겨받기)으로 설계했고, 통합 테스트에서 `TraceScopeBridge`의 scope 진입·종료를
+  직접 불러(위빙된 트레이서 advice가 하는 일) 흉내 낸 것까지만 확인한다.
 
 ## 8. 테스트 전략
 

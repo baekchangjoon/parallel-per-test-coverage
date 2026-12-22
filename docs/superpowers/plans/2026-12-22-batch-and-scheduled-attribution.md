@@ -2,7 +2,7 @@
 
 - 설계: [`../specs/2026-12-22-batch-and-scheduled-attribution-design.md`](../specs/2026-12-22-batch-and-scheduled-attribution-design.md)
 - 기준 커밋: `5e1c381`
-- 상태: **개정 2** — 외부 리뷰 반영(설계 9장의 표가 항목별 처리 기록이다)
+- 상태: **개정 2, 구현됨** — 외부 리뷰 반영(설계 9장의 표가 항목별 처리 기록이다)
 
 **목표:** 메시지에 심은 id로 가르는 방식을 배치 리스너까지 넓히고, 스케줄 실행의 커버리지를 따로 남겨
 테스트 시간 구간으로 가져온다.
@@ -219,8 +219,8 @@ public void close()
 - 추상 상위 클래스가 `final execute`를 선언하고 하위가 `executeInternal`을 구현한 Quartz 잡: 위빙되고
   구간이 하나만 남는다. `Job`을 직접 구현한 클래스도 위빙된다.
 - 테스트 스레드에 제어 평면 컨텍스트가 있는 채로 `run()`을 부르면 그 테스트에 기록된다.
-- `run()` 안에서 Brave scope를 열어도 컨텍스트가 스케줄 store로 유지된다. `run()` 바깥에서 Brave scope를
-  연 채로 들어오면 넘겨받는다.
+- `run()` 안에서 트레이서 scope가 열려도 컨텍스트가 스케줄 store로 유지된다. `run()` 바깥에서 scope가
+  열린 채로 들어오면 넘겨받는다(`TraceScopeBridge.onScopeEnter/onScopeExit`를 직접 불러 흉내 낸다).
 
 ### 과제 9: 리포트 시점 귀속
 
