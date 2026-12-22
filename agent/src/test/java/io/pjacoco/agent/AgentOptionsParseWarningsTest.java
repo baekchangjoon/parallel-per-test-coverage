@@ -49,14 +49,18 @@ class AgentOptionsParseWarningsTest {
         // Any attempt to add a key will fail this assertion and force spec review.
         // 23 -> 26 for the PoC attribution fixes: unattributedExec (#2), excludeGenerated (#3),
         // testKeyHeader (#5) — see docs/superpowers/requirements/2026-12-18-poc-attribution-fixes.md.
+        // 26 -> 29 for batch/scheduled attribution: scheduleCapture, scheduleAttribution,
+        // scheduleCoalesceGapMillis — see docs/superpowers/specs/2026-12-22-batch-and-scheduled-attribution-design.md.
 
-        // Reflection: read private KNOWN_KEYS field and assert its size is exactly 26
+        // Reflection: read private KNOWN_KEYS field and assert its size is exactly 29
         java.lang.reflect.Field knownKeysField = AgentOptions.class.getDeclaredField("KNOWN_KEYS");
         knownKeysField.setAccessible(true);
         @SuppressWarnings("unchecked")
         java.util.Set<String> knownKeys = (java.util.Set<String>) knownKeysField.get(null);
-        assertEquals(26, knownKeys.size(),
-                "KNOWN_KEYS cardinality must remain 26 this cycle; adding new options requires spec update");
+        assertEquals(29, knownKeys.size(),
+                "KNOWN_KEYS cardinality must remain 29 this cycle; adding new options requires spec update");
+        assertTrue(knownKeys.containsAll(java.util.Arrays.asList(
+                "scheduleCapture", "scheduleAttribution", "scheduleCoalesceGapMillis")));
         assertTrue(knownKeys.containsAll(java.util.Arrays.asList(
                 "unattributedExec", "excludeGenerated", "testKeyHeader")));
 

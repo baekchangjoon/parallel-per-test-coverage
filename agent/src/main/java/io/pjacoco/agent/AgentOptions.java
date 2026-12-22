@@ -17,7 +17,8 @@ public final class AgentOptions {
                     "traceReaperIntervalMillis", "traceIdleFlushMillis", "traceLateWriteGraceMillis",
                     "inFlightGuardMillis", "includes", "excludes", "inclbootstrapclasses",
                     "control", "persistOnStop", "excludeGenerated", "unattributedExec",
-                    "testKeyHeader"));
+                    "testKeyHeader",
+                    "scheduleCapture", "scheduleAttribution", "scheduleCoalesceGapMillis"));
 
     /** Runtime-generated proxy classes excluded by default ({@code excludeGenerated=true}, issue #3).
      *  They run regardless of which test drives them (or with no clear owner), so instrumenting them
@@ -51,8 +52,35 @@ public final class AgentOptions {
                 }
             }
         }
+        validateScheduleOptions(m, warnings);
         return new AgentOptions(m, warnings);
     }
+
+    /** Checked at parse time so a bad value is reported at start-up; the accessors fall back to the
+     *  default instead of failing the agent. */
+    private static void validateScheduleOptions(Map<String, String> m, java.util.List<String> warnings) {
+        String attribution = m.get("scheduleAttribution");
+        if (attribution != null && !"optin".equals(attribution) && !"all".equals(attribution)) {
+            warnings.add("scheduleAttribution='" + attribution + "' is not 'optin' or 'all'; using 'optin'");
+        }
+        String gap = m.get("scheduleCoalesceGapMillis");
+        if (gap != null && parseNonNegativeLong(gap) < 0L) {
+            warnings.add("scheduleCoalesceGapMillis='" + gap + "' is not a non-negative number; using "
+                    + DEFAULT_SCHEDULE_COALESCE_GAP_MILLIS);
+        }
+    }
+
+    /** @return the value, or -1 if {@code text} is not a non-negative long */
+    private static long parseNonNegativeLong(String text) {
+        try {
+            long v = Long.parseLong(text);
+            return v < 0L ? -1L : v;
+        } catch (NumberFormatException e) {
+            return -1L;
+        }
+    }
+
+    static final long DEFAULT_SCHEDULE_COALESCE_GAP_MILLIS = 1000L;
 
     /** Human-readable warnings for unknown/malformed option tokens; empty when all were understood.
      *  Surfaced by Bootstrap as {@code [pjacoco][WARN]} lines at startup. */
@@ -143,6 +171,23 @@ public final class AgentOptions {
         String v = raw.get("testKeyHeader");
         return (v == null || v.trim().isEmpty()) ? null : v.trim();
     }
+    /** Capture each scheduled execution (Spring {@code @Scheduled}, Quartz {@code Job}) in its own store
+     *  and write its coverage under {@code _scheduled/} (BSA). Default false: nothing is woven. */
+    public boolean scheduleCapture() { return Boolean.parseBoolean(get("scheduleCapture", "false")); }
+
+    /** {@code scheduleAttribution=all}: every explicitly stopped test takes the scheduled runs that
+     *  overlap its window. Default ({@code optin}): only tests that asked for it. */
+    public boolean scheduleAttributionAll() { return "all".equals(raw.get("scheduleAttribution")); }
+
+    /** Largest gap (ms) across which two runs of the same job with the same coverage are kept as one
+     *  interval. Default 1000; an invalid value falls back to the default. */
+    public long scheduleCoalesceGapMillis() {
+        String v = raw.get("scheduleCoalesceGapMillis");
+        if (v == null) return DEFAULT_SCHEDULE_COALESCE_GAP_MILLIS;
+        long parsed = parseNonNegativeLong(v);
+        return parsed < 0L ? DEFAULT_SCHEDULE_COALESCE_GAP_MILLIS : parsed;
+    }
+
     /** Whether to instrument JDK runtime classes — those loaded by the bootstrap classloader
      *  (java.*, sun.*) or, on Java 9+, the platform classloader (jdk.*, com.sun.*, java.sql, ...).
      *  Default false. This follows jacoco's {@code inclbootstrapclasses} (which gates the bootstrap
