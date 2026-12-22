@@ -403,8 +403,9 @@ coverage/_scheduled/
 - 대상은 Spring `ScheduledMethodRunnable`(`@Scheduled`)과 Quartz `Job.execute`입니다.
   `TaskScheduler.schedule(Runnable)` 직접 호출, `ScheduledExecutorService`, 리액티브·코루틴 `@Scheduled`는
   대상이 아닙니다. `@Scheduled`는 실제 앱에서 Spring Framework 6.1(Boot 3.3)과 7.0(Boot 4.0)으로, 추적기
-  없이 / OpenTelemetry javaagent(2.11, 2.34) / Micrometer + Brave와 함께 확인했습니다. Quartz는 2.3의
-  `Job.execute`를 직접 호출하는 테스트까지만 확인했습니다.
+  없이 / OpenTelemetry javaagent(2.11, 2.34) / Micrometer + Brave와 함께 확인했습니다. Quartz는 실제 스케줄러(2.5,
+  Spring 7.1의 `QuartzJobBean`)로 추적기 없이 / OpenTelemetry javaagent와 함께 확인했습니다. Quartz가
+  `execute` 전에 하는 잡 객체 생성과 속성 주입(생성자, setter)은 잡히지 않습니다.
 - 메모리 색인은 최근 65,536구간, 디스크 색인은 JVM당 최근 1,000,000줄을 유지합니다. 그보다 오래된 범위에
   걸친 테스트는 사이드카의 `scheduledRunsTruncated`나 병합 CLI의 경고로 드러납니다.
 

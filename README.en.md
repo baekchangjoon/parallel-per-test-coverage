@@ -341,7 +341,9 @@ coverage/_scheduled/
   `TaskScheduler.schedule(Runnable)` called directly, `ScheduledExecutorService`, reactive/coroutine
   `@Scheduled`. `@Scheduled` was verified on real applications with Spring Framework 6.1 (Boot 3.3) and
   7.0 (Boot 4.0): with no tracer, with the OpenTelemetry javaagent (2.11, 2.34) and with Micrometer + Brave.
-  Quartz was verified only by tests that call `Job.execute` of Quartz 2.3 directly.
+  Quartz was verified with a real scheduler (2.5, `QuartzJobBean` of Spring 7.1), with no tracer and with the
+  OpenTelemetry javaagent. What Quartz does before `execute` — creating the job object and injecting its
+  properties (constructor, setters) — is not captured.
 - The in-memory index keeps the latest 65,536 intervals, the on-disk index the latest 1,000,000 lines per
   JVM. A test reaching further back is flagged by `scheduledRunsTruncated` in its sidecar or by a warning of
   the merge CLI.

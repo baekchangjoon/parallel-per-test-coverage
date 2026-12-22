@@ -413,9 +413,13 @@ close():                                                      // 종료 훅
   범위에 걸친 테스트는 `scheduledRunsTruncated`(에이전트 안) 또는 병합기 경고(리포트 시점)로 드러난다.
 - **기존 경로의 미검증 testId:** `TraceCoverageMerger`는 trace-map의 testId를 검사 없이 파일 이름으로
   쓴다(이 사이클 이전부터). 이번에는 새 병합기만 검사한다.
-- **검증 범위:** 10장에 실제 앱으로 확인한 조합이 있다. 확인하지 않은 것: 실제 Quartz 스케줄러와
-  OTel javaagent의 조합(Quartz 위빙은 `Job.execute`를 직접 호출하는 통합 테스트까지), Spring Framework
-  6.2, 실제 브로커를 거친 배치 리스너.
+- **검증 범위:** 10장에 실제 앱으로 확인한 조합이 있다. 확인하지 않은 것: Spring Framework 6.2,
+  Quartz와 Spring 6.1의 조합, 실제 브로커를 거친 배치 리스너.
+- **Quartz 잡의 생성·주입:** Quartz는 `execute`를 부르기 전에 잡 객체를 만들고 속성을 주입한다. 잡 클래스의
+  생성자와 setter는 스케줄 실행으로 잡히지 않고 컨텍스트 없이 돈다.
+- **실제 샘플에서 본 대상 밖 진입점:** `ThreadPoolTaskScheduler`에 `Runnable`을 직접 등록하는 상주 데몬
+  (TERASOLUNA 비동기 배치 데몬 방식), `java.util.Timer`의 `TimerTask`. 둘 다 2장의 비목표에 해당하며 지금은
+  잡히지 않는다.
 - **다른 위빙의 같은 위험:** 10장의 결함(다른 에이전트가 런타임 생성 인터페이스를 덧붙인 클래스의 변환
   실패)은 이번에 스케줄 위빙에서만 고쳤다. 메시징·서블릿 등 기존 위빙은 Byte Buddy 기본 설정 그대로다.
   리스너 클래스가 `Runnable`·`Callable`이기도 하면 OTel과 함께 쓸 때 같은 실패가 날 수 있다.
@@ -472,8 +476,24 @@ approved_with_conditions 1건이었다.
 | 같음 + `micrometer-tracing-bridge-brave` | 6.1.14 | Micrometer + Brave (`run()` 안에서 scope) | 잡 코드가 traceId exec 15개로 감 | 표시한 테스트 exec에 들어감, 남는 traceId exec 0개 |
 | backend-samples/spring-petclinic (Boot 4.0.0) | 7.0.1 | 없음 | 잡 코드가 `_ambiguous`로 감 | 표시한 테스트 exec에 들어감 |
 | 같음 | 7.0.1 | OTel javaagent 2.34.0 | 잡 코드가 traceId exec로 감 | 표시한 테스트 exec에 들어감 (traceId exec에 남은 잡 클래스 1건은 기동 중 생성자) |
+| Spring Batch 6.1.1 공식 샘플 `BatchMetricsApplication` (Boot 없음, `@Scheduled` 3개가 배치 잡을 실행) | 7.1.1 | 없음 | 잡 코드가 `_ambiguous`로 감 | 표시한 테스트 exec에 `JobScheduler`와 두 배치 잡의 스텝이 들어감 |
+| 같음 | 7.1.1 | OTel javaagent 2.34.0 | 잡 코드가 traceId exec 9개로 감 | 표시한 테스트 exec에 들어감 (traceId exec에 남은 1건은 기동 trace) |
+| 같은 샘플의 `JobLauncherDetails`(`QuartzJobBean`)를 실제 Quartz 2.5.2 스케줄러로 실행 | 7.1.1 | 없음 | 잡 코드가 `_ambiguous`로 감 | 표시한 테스트 exec에 잡과 그 잡이 돌린 배치 스텝이 들어감 |
+| 같음 | 7.1.1 | OTel javaagent 2.34.0 | 잡 코드가 traceId exec 3개로 감 | 표시한 테스트 exec에 들어감 (traceId exec에 남은 1건은 기동 trace) |
 
 모든 조합에서 표시하지 않은 테스트에는 잡 코드가 들어가지 않았다. 조합마다 1회 실행했다.
+
+Spring Batch 샘플에서 따로 확인된 것:
+
+- `@Scheduled` 메서드 3개가 각자의 잡 이름(`…JobScheduler#launchJob1` 등)으로 따로 기록됐다.
+- 스케줄 메서드가 `JobOperator.start`로 배치 잡을 동기 실행하면, 그 잡의 스텝 코드도 같은 스케줄 실행으로
+  잡힌다.
+- Quartz 워커가 겹쳐 돌아 먼저 시작한 실행이 나중에 끝나도 구간이 맞게 남았다.
+- **Quartz 잡 객체의 생성과 속성 주입은 잡히지 않는다.** Quartz는 `execute` 전에 잡 인스턴스를 만들고
+  JobDataMap으로 setter를 부른다. 이 4개 probe는 `execute` 밖이라 컨텍스트 없이 돌았다(7장).
+- 샘플의 Quartz XML 설정은 없어진 클래스(`CronTriggerBean`, `JobDetailBean`)를 가리켜 그대로는 뜨지 않는다.
+  그래서 같은 잡 클래스를 현재의 팩토리 빈으로 연결하는 설정을 로컬에서 추가했다. `BatchMetricsApplication`은
+  코드를 바꾸지 않고 `-parameters` 컴파일 옵션만 켰다(없으면 에이전트 없이도 뜨지 않는다).
 
 **이 검증에서 찾은 결함.** OTel javaagent를 붙이면 Spring `@Scheduled` 캡처가 전혀 동작하지 않았다
 (`scheduledRuns=0`, 경고도 없음).
