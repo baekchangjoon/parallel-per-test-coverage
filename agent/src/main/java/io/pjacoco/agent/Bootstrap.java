@@ -112,10 +112,15 @@ public final class Bootstrap {
 
         // Scheduler holder: populated only when traceKeyAutoCreate is on (reaper daemon).
         final ScheduledExecutorService[] schedulerRef = new ScheduledExecutorService[1];
+        // Schedule capture (BSA): populated only when scheduleCapture is on.
+        final io.pjacoco.agent.schedule.ScheduledRunRecorder[] scheduleRef =
+                new io.pjacoco.agent.schedule.ScheduledRunRecorder[1];
+        final ScheduledExecutorService[] scheduleFlushRef = new ScheduledExecutorService[1];
 
         // Shutdown hook registered UNCONDITIONALLY (independent of endpoint start) so the default-on
         // aggregate dump and the partial-store dump always run — even when a port-bind clash skips the
-        // endpoint. Order: reaper stop -> partial dump -> aggregate -> endpoint stop -> trace-map dump -> summary.
+        // endpoint. Order: reaper stop -> schedule flush stop -> partial dump -> schedule close ->
+        // diagnostics -> aggregate -> endpoint stop -> trace-map dump -> summary.
         final AgentOptions opts = options;
         final Metrics m = metrics;
         final AgentLog l = log;
@@ -124,7 +129,21 @@ public final class Bootstrap {
                 if (schedulerRef[0] != null) {
                     schedulerRef[0].shutdownNow();
                 }
+                if (scheduleFlushRef[0] != null) {
+                    // Graceful: an interrupt would cut an index write in the middle.
+                    scheduleFlushRef[0].shutdown();
+                    try {
+                        scheduleFlushRef[0].awaitTermination(2, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                // The recorder must still be open here: a test left running takes the snapshot of
+                // scheduled runs still in flight.
                 registry.dumpRemainingAsPartial();
+                if (scheduleRef[0] != null) {
+                    scheduleRef[0].close();
+                }
                 try {
                     dropAttributor.writeDiagnostics(writer, outDir, System.currentTimeMillis());
                 } catch (Exception e) {
@@ -157,6 +176,31 @@ public final class Bootstrap {
 
         if (options.junit4Auto()) {
             new JUnit4InboundActivator().install(inst);
+        }
+
+        // Scheduled executions (Spring @Scheduled, Quartz): each runs in its own store, written under
+        // _scheduled/ and merged into the tests whose window it overlaps (BSA). Opt-in.
+        if (options.scheduleCapture()) {
+            final io.pjacoco.agent.schedule.ScheduledRunRecorder recorder =
+                    new io.pjacoco.agent.schedule.ScheduledRunRecorder(outDir, writer, metrics, log,
+                            clockSupplier, options.scheduleCoalesceGapMillis(),
+                            options.scheduleAttributionAll(), registry);
+            scheduleRef[0] = recorder;
+            registry.setScheduleAttribution(recorder);
+            io.pjacoco.agent.schedule.ScheduleAdvice.recorder = recorder;
+            new io.pjacoco.agent.schedule.ScheduleInboundActivator(log).install(inst);
+            ScheduledExecutorService flusher = Executors.newSingleThreadScheduledExecutor(
+                    new java.util.concurrent.ThreadFactory() {
+                        public Thread newThread(Runnable r) {
+                            Thread t = new Thread(r, "pjacoco-sched-flush");
+                            t.setDaemon(true);
+                            return t;
+                        }
+                    });
+            flusher.scheduleWithFixedDelay(new Runnable() {
+                public void run() { recorder.flushIndex(); }
+            }, 1000L, 1000L, TimeUnit.MILLISECONDS);
+            scheduleFlushRef[0] = flusher;
         }
 
         // Brave + OTel scope weave: woven advice drives TraceScopeBridge so async-handoff threads are

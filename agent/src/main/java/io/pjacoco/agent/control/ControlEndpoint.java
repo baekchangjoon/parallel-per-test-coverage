@@ -146,6 +146,8 @@ public final class ControlEndpoint {
         String testId = q.get("testId");
         if (testId == null) { respond(ex, 400, "missing testId"); return; }
         registry.start(testId, q.get("shardId"), q.get("commitSha"));
+        // BSA-REQ-021: the test takes the coverage of scheduled runs that overlap its window
+        if (parseBoolean(q.get("scheduled"), false)) registry.claimScheduled(testId);
         respond(ex, 200, "started " + testId);
     }
 

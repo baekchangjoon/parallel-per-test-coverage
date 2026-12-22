@@ -68,4 +68,20 @@ class CoverageControlTest {
         assertFalse(Files.exists(dir.resolve("T1.exec")), "empty store must NOT flush an .exec");
         assertNull(reg.peek("T1"), "empty store must be removed");
     }
+
+    // BSA-REQ-021: the in-JVM opt-in for scheduled-run coverage
+    @Test
+    void claimScheduledMarksTheActiveTestAndIgnoresEverythingElse(@TempDir Path dir) {
+        CoverageControl.claimScheduled("T1");                 // unbound: must not throw
+        TestStoreRegistry reg = registry(dir);
+        CoverageControl.bindRegistry(reg);
+        CoverageControl.activate("T1", null);
+
+        CoverageControl.claimScheduled("T1");
+        CoverageControl.claimScheduled("NeverActivated");     // unknown test: ignored
+        CoverageControl.claimScheduled(null);
+
+        org.junit.jupiter.api.Assertions.assertTrue(reg.peek("T1").claimsScheduled());
+        assertNull(reg.peek("NeverActivated"));
+    }
 }

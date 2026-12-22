@@ -92,6 +92,9 @@ dependencies {
     // 2-arg listeners: Spring JMS SessionAwareMessageListener, Spring Rabbit ChannelAwareMessageListener
     integrationTestImplementation("org.springframework:spring-jms:5.3.39")
     integrationTestImplementation("org.springframework.amqp:spring-rabbit:2.4.17")
+    // BSA: real scheduled entry points for the schedule weave IT. ScheduledMethodRunnable comes with
+    // spring-context (already here through spring-kafka); Quartz supplies Job / JobExecutionContext.
+    integrationTestImplementation("org.quartz-scheduler:quartz:2.3.2")
 }
 
 // TargetService/SampleServlet are kept at Java 8 bytecode so jacoco uses ClassFieldProbeArrayStrategy

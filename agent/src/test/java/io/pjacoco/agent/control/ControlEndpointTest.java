@@ -62,4 +62,15 @@ class ControlEndpointTest {
     void missingTestIdIs400() throws Exception {
         assertEquals(400, post("/__coverage__/test/start"));
     }
+
+    // BSA-REQ-021: start?scheduled=true marks the test as taking scheduled-run coverage
+    @Test
+    void startWithScheduledFlagClaimsScheduledCoverage() throws Exception {
+        assertEquals(200, post("/__coverage__/test/start?testId=Sched&scheduled=true"));
+        assertEquals(200, post("/__coverage__/test/start?testId=Plain"));
+        assertEquals(200, post("/__coverage__/test/start?testId=Off&scheduled=false"));
+        org.junit.jupiter.api.Assertions.assertTrue(registry.peek("Sched").claimsScheduled());
+        org.junit.jupiter.api.Assertions.assertFalse(registry.peek("Plain").claimsScheduled());
+        org.junit.jupiter.api.Assertions.assertFalse(registry.peek("Off").claimsScheduled());
+    }
 }
