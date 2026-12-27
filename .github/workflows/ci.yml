@@ -41,6 +41,14 @@ jobs:
           :testkit-core:verifyJarEmbedsPom :testkit-junit5:verifyJarEmbedsPom
           :testkit-junit4:verifyJarEmbedsPom :testkit-restassured:verifyJarEmbedsPom
           -PcondyRelease=${{ matrix.jdk }}
+      - name: Upload test results (JUnit XML)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-unit-jdk${{ matrix.jdk }}
+          path: '**/build/test-results/**/TEST-*.xml'
+          if-no-files-found: warn
+          retention-days: 90
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -71,6 +79,14 @@ jobs:
           ./gradlew --no-daemon
           :testkit-core:test :testkit-junit4:test :testkit-restassured:test
           -PtestJavaVersion=8
+      - name: Upload test results (JUnit XML)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-unit-jdk8
+          path: '**/build/test-results/**/TEST-*.xml'
+          if-no-files-found: warn
+          retention-days: 90
 
   # AC1 + AC4: the standalone Gradle consumer — a parallel REST Assured suite (JUnit 5) and a JUnit 4
   # suite (Vintage), both via the plugin + testkit, producing one .exec per test.
@@ -93,6 +109,14 @@ jobs:
           :gradle-plugin:publishToMavenLocal
       - name: Run the gradle sample (parallel REST Assured + JUnit 4)
         run: ./gradlew --no-daemon -p samples/gradle-sample test
+      - name: Upload test results (JUnit XML)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-e2e-gradle-sample
+          path: samples/gradle-sample/build/test-results/**/TEST-*.xml
+          if-no-files-found: warn
+          retention-days: 90
       - name: Assert per-test coverage + isolation
         run: |
           # The two parallel REST Assured tests hit DIFFERENT SUT classes (Alpha vs Beta), so
@@ -127,6 +151,14 @@ jobs:
         run: mvn -B -f maven-plugin/pom.xml install -DskipTests
       - name: Run the maven sample (produces per-test .exec)
         run: mvn -B -f samples/maven-sample/pom.xml test
+      - name: Upload test results (JUnit XML)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-e2e-maven-sample-jdk${{ matrix.jdk }}
+          path: samples/maven-sample/target/surefire-reports/TEST-*.xml
+          if-no-files-found: warn
+          retention-days: 90
       - name: Assert per-test coverage was produced
         run: |
           test -s samples/maven-sample/target/pjacoco/T1.exec \
@@ -144,3 +176,11 @@ jobs:
         run: |
           ./gradlew --no-daemon :agent:shadowJar :testkit-core:jar :testkit-restassured:jar
           cd e2e-mm-boot3 && ../gradlew --no-daemon test
+      - name: Upload test results (JUnit XML)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-e2e-boot3
+          path: e2e-mm-boot3/build/test-results/**/TEST-*.xml
+          if-no-files-found: warn
+          retention-days: 90
